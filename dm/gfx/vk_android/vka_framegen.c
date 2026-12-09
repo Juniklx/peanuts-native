@@ -16,6 +16,7 @@
 #include <math.h>
 #ifdef NX_LSFG
 #include "lsfg/lsfg.h"
+#include "lsfg/lsfg_copy_plan.h"
 #include "vka_fg_pace.h"   // PEANUTS(upstream-candidate): closed-loop pacing math
 #include "vka_fg_phase.h"
 #include "vka_fg_resample.h"
@@ -65,7 +66,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
 }
 #else
 enum { NFG = 3 };
-typedef struct { lsfg_gpu_trace t; uint64_t frame; unsigned motion; int flow, paired, pending; } fg_gpu_sample;
+typedef struct { lsfg_gpu_trace t; uint64_t frame; unsigned motion; int flow, paired, pending, copy_kind, source_format; } fg_gpu_sample;
 static struct {
     int state;                         // 0 not tried, 1 ready (modules loaded), -1 unavailable
     lsfg_modules mods;
@@ -136,8 +137,12 @@ static void fgq_collect(fg_gpu_sample *s) {
     }
     VLOG("FG-V12 GPU: frame %llu flow %d paired %d motion %u marks %u total %.3f ms; copy %.3f mip %.3f alpha %.3f beta %.3f gamma %.3f delta %.3f gamma+delta %.3f generate %.3f endpoint %.3f tail %.3f ms",
          (unsigned long long)s->frame, s->flow, s->paired, s->motion, t->n, total,
-         ms[LSFG_T_COPY], ms[LSFG_T_MIP], ms[LSFG_T_ALPHA], ms[LSFG_T_BETA],
+         ms[LSFG_T_INPUT_SYNC] + ms[LSFG_T_COPY], ms[LSFG_T_MIP], ms[LSFG_T_ALPHA], ms[LSFG_T_BETA],
          ms[LSFG_T_GAMMA], ms[LSFG_T_DELTA], ms[LSFG_T_PAIRED], ms[LSFG_T_GENERATE], ms[LSFG_T_ENDPOINT], ms[LSFG_T_END]);
+    VLOG("FG-V13 input GPU: frame %llu flow %d motion %u path %s source VkFormat %d sync %.3f transfer %.3f ms",
+         (unsigned long long)s->frame, s->flow, s->motion,
+         s->copy_kind == 2 ? "own-format-copy" : s->copy_kind == 1 ? "same-format-copy" : "blit",
+         s->source_format, ms[LSFG_T_INPUT_SYNC], ms[LSFG_T_COPY]);
 }
 static lsfg_gpu_trace *fgq_begin(unsigned k, VkCommandBuffer cb, uint64_t frame, int flow) {
     int every = VKA_ENV("DM_LSFG_GPU_PROFILE", 0);
@@ -422,7 +427,25 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     lsfg_gpu_trace *trace = warm && fg_wait == VK_SUCCESS ? fgq_begin(k, cb, count, flow) : NULL;
     lsfg_chain_set_trace(F.chain, trace);
     vka_barrier(cb);   // the replay's writes to the window texture, and the presents still reading the outputs (earlier submissions)
-    if (wv) {   // the same rectangle as the blit (1:1, no flip), without the read in the image's format
+    lsfg_trace_mark(trace, cb, LSFG_T_INPUT_SYNC);
+    // Keep the private history snapshots: the game's swapchain images can
+    // be overwritten while a later pair needs the previous frame.
+    int fast_copy = !wv && lsfg_copy_eligible(VKA_ENV("DM_LSFG_INPUT_COPY", 0),
+        im->f.vk == VK_FORMAT_R8G8B8A8_UNORM,
+        !!(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT),
+        !!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT),
+        cx, cy, cw, ch, im->w, im->h);
+    int copy_kind = wv ? 2 : fast_copy ? 1 : 0;
+    if (trace) { F.fr[k].sample.copy_kind = copy_kind; F.fr[k].sample.source_format = (int)im->f.vk; }
+    if (VKA_ENV("DM_LSFG_OPT_LOG", 0)) {
+        static uint64_t copies[3], inputs;
+        copies[copy_kind]++; inputs++;
+        if (inputs == 1 || inputs % 120 == 0)
+            VLOG("FG-V13 input: blits %llu exact copies %llu own-format copies %llu; last VkFormat %d crop %d,%d %dx%d",
+                 (unsigned long long)copies[0], (unsigned long long)copies[1], (unsigned long long)copies[2],
+                 (int)im->f.vk, cx, cy, cw, ch);
+    }
+    if (wv || fast_copy) {   // same rectangle, no conversion or filtering required
         VkImageCopy c = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)cw, (uint32_t)ch, 1}};
         vk.vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     } else {
