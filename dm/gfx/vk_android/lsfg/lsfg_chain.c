@@ -32,6 +32,7 @@ typedef struct { struct { float ts; int fi, fis; } key; VkDeviceSize off; } lubo
 struct lsfg_chain {
     int bad;
     lsfg_gpu_trace *trace;
+    uint64_t generated, reused_seeds;
     VkDescriptorPool pool; VkCommandPool cpool;
     VkSampler samp, samp_border, samp_edge;
     VkBuffer ubuf; VkDeviceMemory umem; uint8_t *umap; VkDeviceSize ustride; lubo ubo[MAX_UBO]; int nubo;
@@ -50,7 +51,7 @@ struct lsfg_chain {
     struct { limg *t1[3], *t2[2], *out; struct { VkDescriptorSet first[HIST], sets[GAMMA_STAGES - 1]; } g[LSFG_GENERATION_SLOTS]; } gamma[MIPS];
     // delta
     lpass delta_pass[DELTA_STAGES];
-    struct { limg *t1[3], *t2[2], *out1, *out2; struct { VkDescriptorSet first[HIST], sixth[HIST], sets[DELTA_STAGES - 2]; } g[LSFG_GENERATION_SLOTS]; } delta[DELTA_N];
+    struct { limg *t1[3], *t2[2], *out1, *out2; VkDescriptorSet shared_seed_next; struct { VkDescriptorSet first[HIST], sixth[HIST], sets[DELTA_STAGES - 2]; } g[LSFG_GENERATION_SLOTS]; } delta[DELTA_N];
     // generate
     lpass gen_pass; VkDescriptorSet gen_sets[LSFG_GENERATION_SLOTS][LSFG_MAX_GENERATIONS][2]; VkExtent2D out_ext;
 };
@@ -321,6 +322,17 @@ lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_
         for (int k = 0; k < 3; k++) d->t1[k] = img_new(c, e, LSFG_FORMAT);
         for (int k = 0; k < 2; k++) d->t2[k] = img_new(c, e, LSFG_FORMAT);
         d->out1 = img_new(c, e, LSFG_MOTION_FORMAT); d->out2 = img_new(c, e, LSFG_MOTION_FORMAT);
+        // Shader 280 is identical in gamma and delta. Past the first delta
+        // level both first-iteration flags are zero, the previous motion
+        // input is the same gamma image, and history order/timestamp match.
+        // The next delta pass can read gamma's three seed images in paired
+        // scheduling, before either is overwritten. Its own t2 stays distinct.
+        // Keep original descriptors and scratch for the live A/B fallback.
+        if (pg && pg == prev && !c->bad) {
+            d->shared_seed_next = set_new(c, &c->delta_pass[1]);
+            w_begin(&w, c, d->shared_seed_next); w_samp(&w, c->samp);
+            w_texs(&w, g->t1, 3); w_stores(&w, d->t2, 2); w_end(&w);
+        }
         for (int s = 0; s < LSFG_GENERATION_SLOTS && !c->bad; s++) {
             VkDeviceSize ub = ubo_get(c, flow_scale, slot_timestamp((size_t)s), 0, pg == NULL);
             for (int h = 0; h < HIST; h++) { d->g[s].first[h] = set_new(c, &c->delta_pass[0]); d->g[s].sixth[h] = set_new(c, &c->delta_pass[5]); }
@@ -450,16 +462,19 @@ void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, int wi
 static void generate_slot(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t slot, size_t gen) {
     int h = (int)(count % HIST);
     int paired = VKA_ENV("DM_LSFG_PAIR_BARRIERS", 0) != 0;
+    int reuse = VKA_ENV("DM_LSFG_REUSE_MOTION_SEED", 0) != 0;
+    unsigned reused = 0;
     for (int i = 0; i < MIPS; i++) {
         __typeof__(c->gamma[0]) *g = &c->gamma[i];
         VkExtent2D e = g->t1[0]->ext; uint32_t gx = groups(e.width, 3), gy = groups(e.height, 3);
         if (i < FIRST_DELTA_LEVEL) {
             cbar(cb); run(cb, &c->gamma_pass[0], g->g[slot].first[h], gx, gy);
             for (int k = 1; k < GAMMA_STAGES; k++) { cbar(cb); run(cb, &c->gamma_pass[k], g->g[slot].sets[k - 1], gx, gy); }
-            lsfg_trace_mark(c->trace, cb, LSFG_T_GAMMA);
+            lsfg_trace_level(c->trace, cb, LSFG_T_GAMMA, (unsigned)(MIPS-1-i));
             continue;
         }
         __typeof__(c->delta[0]) *d = &c->delta[i - FIRST_DELTA_LEVEL];
+        int share = lsfg_share_seed(reuse, paired, d->shared_seed_next != VK_NULL_HANDLE);
         // Gamma and delta at THIS level only read common alpha/beta inputs.
         // Delta reads the PREVIOUS gamma level, never this level's output.
         // Their writable images are distinct; retain barriers between each
@@ -473,17 +488,29 @@ static void generate_slot(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, siz
             }
             if (p.delta >= 0) {
                 int k = p.delta;
-                VkDescriptorSet set = k == 0 ? d->g[slot].first[h] :
-                    k == 5 ? d->g[slot].sixth[h] : d->g[slot].sets[k < 5 ? k-1 : k-2];
-                run(cb, &c->delta_pass[k], set, gx, gy);
+                if (share && k == 0) {
+                    reused++;
+                } else {
+                    VkDescriptorSet set = share && k == 1 ? d->shared_seed_next :
+                        k == 0 ? d->g[slot].first[h] :
+                        k == 5 ? d->g[slot].sixth[h] : d->g[slot].sets[k < 5 ? k-1 : k-2];
+                    run(cb, &c->delta_pass[k], set, gx, gy);
+                }
             }
-            if (!paired && p.gamma == GAMMA_STAGES - 1) lsfg_trace_mark(c->trace, cb, LSFG_T_GAMMA);
+            if (!paired && p.gamma == GAMMA_STAGES - 1) lsfg_trace_level(c->trace, cb, LSFG_T_GAMMA, (unsigned)(MIPS-1-i));
         }
-        lsfg_trace_mark(c->trace, cb, paired ? LSFG_T_PAIRED : LSFG_T_DELTA);
+        lsfg_trace_level(c->trace, cb, paired ? LSFG_T_PAIRED : LSFG_T_DELTA, (unsigned)(MIPS-1-i));
     }
     cbar(cb);
     run(cb, &c->gen_pass, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 4), groups(c->out_ext.height, 4));
     lsfg_trace_mark(c->trace, cb, LSFG_T_GENERATE);
+    if (c->trace) c->trace->reused_seeds += reused;
+    if (VKA_ENV("DM_LSFG_OPT_LOG", 0)) {
+        c->generated++; c->reused_seeds += reused;
+        if (c->generated == 1 || c->generated % 120 == 0)
+            VLOG("FG-V14 seeds: generated %llu reused %llu (last %u, paired %d, enabled %d)",
+                 (unsigned long long)c->generated, (unsigned long long)c->reused_seeds, reused, paired, reuse);
+    }
 }
 void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, size_t gen) {
     generate_slot(c, cb, count, gen_slot(ngen, gen), gen);
