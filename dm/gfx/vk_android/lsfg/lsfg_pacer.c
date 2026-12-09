@@ -30,8 +30,9 @@ static float fmin_(float a, float b) { return a < b ? a : b; }
 
 void lsfg_pacer_reset(lsfg_pacer *p) { memset(p, 0, sizeof *p); }
 
-static void stabilize(lsfg_pacer *p, double now) {
-    p->stable_until = now + STABILIZATION_DURATION; p->probe_until = 0; p->deficit_since = 0;
+static void stabilize(lsfg_pacer *p, double now, int fixed_2x) {
+    double duration = fixed_2x && p->fixed_recovery_s > 0 && p->fixed_recovery_s < STABILIZATION_DURATION ? p->fixed_recovery_s : STABILIZATION_DURATION;
+    p->stable_until = now + duration; p->probe_until = 0; p->deficit_since = 0;
     p->smoothed_interval = 0; p->output_credit = 0;
 }
 static void defer_evaluations(lsfg_pacer *p, double amount) {
@@ -98,7 +99,7 @@ lsfg_plan lsfg_pacer_plan_paced(lsfg_pacer *p, size_t capacity, int multiplier, 
     if (!p->last_frame) { p->last_frame = now; return none; }
     float raw_interval = (float)(now - p->last_frame);   // PEANUTS(upstream-candidate): wall-clock arrival vs paced sample_interval
     p->last_frame = now;
-    if (raw_interval <= 0) { stabilize(p, now); return none; }
+    if (raw_interval <= 0) { stabilize(p, now, 0); return none; }
     float target = (float)target_rate;
     float min_interval = 0.0f;
     if (p->smoothed_interval > 0) {
@@ -111,7 +112,7 @@ lsfg_plan lsfg_pacer_plan_paced(lsfg_pacer *p, size_t capacity, int multiplier, 
         }
     }
     p->burst_streak = 0;
-    if (raw_interval > 1.0f / MINIMUM_BASE_RATE) { stabilize(p, now); return none; }
+    if (raw_interval > 1.0f / MINIMUM_BASE_RATE) { stabilize(p, now, !target_rate && multiplier == 2); return none; }
     float interval = sample_interval > 0 ? sample_interval : (min_interval > raw_interval ? min_interval : raw_interval);
     p->smoothed_interval = p->smoothed_interval > 0 ? p->smoothed_interval + (interval - p->smoothed_interval) * INTERVAL_SMOOTHING : interval;
     if (!previous_generations) {

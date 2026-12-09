@@ -44,6 +44,8 @@ static vkgrid g_grid;
 static _Atomic uint32_t g_grid_timed, g_grid_late, g_grid_presents;
 static _Atomic uint64_t g_presentation_deadline; // PEANUTS: current display metadata
 static uint64_t test_now, queue_delay, wait_delay, deadline;
+static uint64_t test_ticket = 7;
+static double test_hold;
 static int submit_error, hung, submitted, presented, unlocked;
 int nxhost_fps_limit_get(void);
 static uint64_t now_ns(void) { return test_now; }
@@ -59,14 +61,14 @@ static VkResult submit(int q, int n, const void *si, int fence) {
 static VkResult present(int q, const VkPresentInfoKHR *pi) {
     (void)q; assert(submitted && !unlocked && pi->pNext);
     const VkPresentTimeGOOGLE *pt = pi->pNext->pTimes;
-    assert(pt->presentID == 7); deadline = pt->desiredPresentTime;
+    assert(pt->presentID == test_ticket); deadline = pt->desiredPresentTime;
     assert(deadline >= test_now); presented++; return 0;
 }
 static struct { VkResult (*vkQueueSubmit)(int, int, const void *, int);
     VkResult (*vkQueuePresentKHR)(int, const VkPresentInfoKHR *); } vk = {submit, present};
 typedef struct { double period, hold; uint64_t ticket; } item;
 static void exercise(void) {
-    item value = {1. / 120, 0, 7}; const item *it = &value;
+    item value = {1. / 120, test_hold, test_ticket}; const item *it = &value;
     uint32_t idx = 0; unsigned k = 0; int si = 0; VkResult r;
 '''
         body = early + '\n    test_now += wait_delay;\n' + tail + '\n    (void)pr;\n}\n'
@@ -79,6 +81,7 @@ static void reset(void) {
     g_grid_timed = g_grid_late = g_grid_presents = 0;
     test_now = anchor + 2000000; queue_delay = wait_delay = deadline = 0;
     submit_error = hung = submitted = presented = unlocked = 0;
+    g_fg_on = 0; test_ticket = 7; test_hold = 0;
 }
 int main(void) {
     // The next four-refresh target is 33.75 ms after the anchor. A wait
@@ -98,6 +101,14 @@ int main(void) {
     reset(); g_presentation_deadline = 11333333; test_now = 1000000000 + 27000000; exercise();
     assert(g_grid_late == 1 && g_grid.last >= test_now + g_presentation_deadline);
     g_presentation_deadline = 0;
+    // FG-V1: 30 Hz game on measured 60.03 Hz output. Real/generated share a grid;
+    // neither gets the 30 FPS limiter's two-refresh period while interpolating.
+    reset(); g_refresh_ns = g_panel.period = 16658337; g_fg_on = 1; test_hold = 1. / 60;
+    test_ticket = 0; exercise(); uint64_t first = g_grid.last;
+    assert(first && g_grid_timed == 1 && g_grid_presents == 1);
+    submitted = presented = unlocked = 0; test_ticket = 7; exercise();
+    assert(g_grid.last == first + g_panel.period && g_grid_timed == 2 && g_grid_presents == 2);
+    g_refresh_ns = 8437500;
     reset(); submit_error = -1; exercise();
     assert(submitted == 1 && !presented && unlocked == 1 && !g_grid_presents);
     reset(); hung = 1; exercise();
