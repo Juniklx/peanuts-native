@@ -1212,10 +1212,10 @@ static void *present_main(void *arg) {
         if (g_win_ack != g_win_gen) { window_take(); prev_acq_ns = prev_gpu_ns = 0; prev_present_ok = 0; continue; }
         pq_item it = g_pq[g_pq_read % PQ]; g_pq_read++;
         pthread_mutex_unlock(&g_pmu);
-        vka_img *gen[VKA_FG_MAX]; double hold = 0, out_period = 0;   // frame generation: the images shown before this frame, each for hold seconds
+        vka_img *gen[VKA_FG_MAX], *replacement = NULL; double hold = 0, out_period = 0;   // frame generation: the images shown before this frame, each for hold seconds
         if (vka_rs_on()) pthread_mutex_lock(&vka_rs_mu);   // PEANUTS: DM_RES_SCALE: frame generation reads the window texture's size and handle too (present_one)
         int ng = g_surf ? vka_fg_frame(it.t.serial, it.has_crop ? it.crop : NULL, it.period, it.fence, (int)it.t.d.format,
-                                       (double)prev_acq_ns / 1e9, (double)(pq_wait_ns + prev_gpu_ns) / 1e9, it.source_ns, prev_present_ok, gen, &hold, &out_period) : 0;   // PEANUTS(upstream-candidate)
+                                       (double)prev_acq_ns / 1e9, (double)(pq_wait_ns + prev_gpu_ns) / 1e9, it.source_ns, prev_present_ok, gen, &replacement, &hold, &out_period) : 0;   // PEANUTS(upstream-candidate)
         if (vka_rs_on()) pthread_mutex_unlock(&vka_rs_mu);   // PEANUTS
         double game_period = it.period;
         g_fg_on = out_period > 0;
@@ -1228,8 +1228,12 @@ static void *present_main(void *arg) {
         int generated_ok = 1;
         for (int g = 0; g < ng; g++) { pq_item gi = it; gi.src = gen[g]; gi.has_crop = 0; gi.ticket = 0; gi.fence = gen_pw ? it.fence : 0; gi.hold = hold; int ok = present_one(&gi); generated_ok &= !!ok; vka_fps_note(ok, 1); }   // PEANUTS: gi.fence (DM_LSFG_GEN_PREWAIT)
         it.hold = hold > 0 ? hold : game_period;   // FG-V5: fractional mode also supplies one-refresh hold for real-only frames
+        // Final output keeps the original guest ticket, fence and tick even
+        // when its pixels come from the resampling chain. The display-ID
+        // diagnostics classify it by src, not by ticket. No early ack.
+        if (replacement) { it.src = replacement; it.has_crop = 0; }
         int shown = present_one(&it);
-        prev_present_ok = !!shown && generated_ok && !!g_surf;
+        prev_present_ok = !!shown && generated_ok && !!g_surf && !g_recreate;
         prev_acq_ns = g_fg_acq_ns; prev_gpu_ns = g_fg_gpu_ns;   // PEANUTS(upstream-candidate)
         if (shown) { dm_guest_frame_tick(); if (peanuts_tick) peanuts_tick(); }   // PEANUTS: the companion's per-frame tick (dm/peanuts)
         if (!shown || !V.display_timing) pres_note(it.ticket, shown ? now_ns() / 1e9 : -1);

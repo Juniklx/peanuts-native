@@ -18,6 +18,7 @@
 #include "lsfg/lsfg.h"
 #include "vka_fg_pace.h"   // PEANUTS(upstream-candidate): closed-loop pacing math
 #include "vka_fg_phase.h"
+#include "vka_fg_resample.h"
 #endif
 
 static _Atomic int g_on = -1, g_mult = 2, g_target, g_flow = 75, g_state;   // g_state: 0 off, 1 generating, 2 on and not generating, -1 unavailable
@@ -56,9 +57,9 @@ int nxhost_framegen_status(char *buf, int n) {
 
 #ifndef NX_LSFG
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format,
-                 double acq_s, double game_wait_s, uint64_t source_ns, int prev_present_ok, vka_img **gen, double *hold, double *out_period) {   // PEANUTS(upstream-candidate)
+                 double acq_s, double game_wait_s, uint64_t source_ns, int prev_present_ok, vka_img **gen, vka_img **replacement, double *hold, double *out_period) {   // PEANUTS(upstream-candidate)
     (void)serial; (void)crop; (void)period; (void)fence; (void)format; (void)acq_s; (void)game_wait_s; (void)source_ns; (void)prev_present_ok; (void)gen;
-    settings_init(); *hold = 0; *out_period = 0;
+    settings_init(); *replacement = NULL; *hold = 0; *out_period = 0;
     if (atomic_load(&g_on) > 0) { atomic_store(&g_state, -1); reason("%s", "not in this build (built without NX_LSFG)"); vka_fps_fg(-1, 1); }
     return 0;
 }
@@ -72,6 +73,9 @@ static struct {
     VkCommandPool pool; struct { VkCommandBuffer cb; VkFence fence; vka_img *held; } fr[NFG]; unsigned fi;
     lsfg_pacer pacer; uint64_t count; uint32_t warm_streak; size_t prev_ng;   // PEANUTS(upstream-candidate): prev_ng
     vkfg_phase phase;
+    vkfg_rs resample;
+    uint64_t rs_pairs, rs_fallback, rs_interpolated, rs_previous, rs_current, rs_replaced;
+    double rs_error_ns;
     uint64_t phase_counts[6], phase_resets, phase_valid;
     double phase_mid_error, phase_selected_error;
     double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
@@ -120,7 +124,7 @@ static void teardown(void) {
         if (F.out[i]) vka_tex_drop(F.out[i]);   // the last reference: destroyed by vka_tex.c (with the views the present made of it)
         F.out[i] = NULL;
     }
-    vkfg_phase_reset(&F.phase);
+    vkfg_phase_reset(&F.phase); vkfg_rs_reset(&F.resample);
     lsfg_pacer_reset(&F.pacer); F.count = 0; F.warm_streak = 0; F.prev_ng = 0; F.out_period = 0; F.longer_since = 0;   // PEANUTS(upstream-candidate)
 }
 
@@ -245,9 +249,9 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng) {
 }
 
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format,
-                 double acq_s, double game_wait_s, uint64_t source_ns, int prev_present_ok, vka_img **gen, double *hold, double *out_period) {   // PEANUTS(upstream-candidate)
+                 double acq_s, double game_wait_s, uint64_t source_ns, int prev_present_ok, vka_img **gen, vka_img **replacement, double *hold, double *out_period) {   // PEANUTS(upstream-candidate)
     settings_init();
-    *hold = 0; *out_period = 0;
+    *replacement = NULL; *hold = 0; *out_period = 0;
     int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
     if (!on) {
         if (F.chain) { teardown(); VLOG("frame generation off"); }
@@ -269,14 +273,14 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     else F.longer_since = 0;
     *out_period = F.out_period;
     vka_img *im = vka_tex_acquire(serial);
-    if (!im) { vkfg_phase_reset(&F.phase); return 0; }
+    if (!im) { vkfg_phase_reset(&F.phase); vkfg_rs_reset(&F.resample); return 0; }
     int cx = 0, cy = 0, cw = (int)im->w, ch = (int)im->h;
     if (crop && crop[2] > 0 && crop[3] > 0) { cx = crop[0]; cy = crop[1]; cw = crop[2]; ch = crop[3]; }
     if (im->rsc && crop && crop[2] > 0 && crop[3] > 0 && !vka_rs_rect(im, &cx, &cy, &cw, &ch)) { cx = cy = 0; cw = (int)im->w; ch = (int)im->h; }   // PEANUTS: DM_RES_SCALE: the crop in a scaled window texture's pixels (the chain is then made at that size, as the present reads it)
     VkFormatProperties fp = {0}; vk.vkGetPhysicalDeviceFormatProperties(V.pd, im->f.vk, &fp);
     if (!im->inited || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT || im->f.kind || im->samples != 1 || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) || cw <= 0 || ch <= 0) {
         VRED_ONCE("frame generation: window texture serial %llu (format %#x) cannot be copied into the chain: not generating", (unsigned long long)im->serial, im->d.format);
-        vka_tex_drop(im); vkfg_phase_reset(&F.phase); F.warm_streak = 0; atomic_store(&g_state, 2); vka_fps_fg(2, 1); return 0;
+        vka_tex_drop(im); vkfg_phase_reset(&F.phase); vkfg_rs_reset(&F.resample); F.warm_streak = 0; atomic_store(&g_state, 2); vka_fps_fg(2, 1); return 0;
     }
     // A window texture over an image of another format: copied bit for bit (both 32-bit formats, one sample) into the RGBA8 input (lsfg_chain.c LSFG_FORMAT), so the chain reads it in its own format.
     // Any other format has no such copy into the input: no frame generated
@@ -284,7 +288,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (wv && (wv != VK_FORMAT_R8G8B8A8_UNORM || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) || !(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))) {
         VRED_ONCE("frame generation: window texture serial %llu (NVN format %#x, VkFormat %d) shares an image of VkFormat %d (owner serial %llu) and cannot be copied into the chain in its own format: not generating",
                   (unsigned long long)serial, format, wv, im->f.vk, (unsigned long long)im->serial);
-        vka_tex_drop(im); vkfg_phase_reset(&F.phase); F.warm_streak = 0; atomic_store(&g_state, 2); vka_fps_fg(2, 1); return 0;
+        vka_tex_drop(im); vkfg_phase_reset(&F.phase); vkfg_rs_reset(&F.resample); F.warm_streak = 0; atomic_store(&g_state, 2); vka_fps_fg(2, 1); return 0;
     }
     if (wv) { static int told; if (!told++) VLOG("frame generation: window texture serial %llu (NVN format %#x, VkFormat %d) shares an image of VkFormat %d (owner serial %llu): copied in its own format",
                                                 (unsigned long long)serial, format, wv, im->f.vk, (unsigned long long)im->serial); }
@@ -361,7 +365,34 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     vkfg_phase_out ph = vkfg_phase_step(&F.phase, source_ns, po.hold,
                                         phase_on ? po.fractional_slots : 0, (unsigned)ng,
                                         warm && !po.throttled && !po.cooldown_skip);
-    if (phase_on && ng == 1) lsfg_chain_generate_phase(F.chain, cb, count, ph.slot);
+    int rs_on = po.fractional && VKA_ENV("DM_LSFG_RESAMPLE", 0);
+    if (!prev_present_ok) vkfg_rs_reset(&F.resample);
+    // Do not bypass the base-rate probe or the FIFO guard. Two consecutive
+    // warm inputs are required because shared alpha history spans two inputs.
+    vkfg_rs_plan plan = vkfg_rs_step(&F.resample, source_ns, po.hold, rs_on ? po.fractional_slots : 0,
+        warm && F.warm_streak >= 2 && F.pacer.limit && !po.throttled &&
+        !po.cooldown_skip && !F.pacer.fractional_cooldown && F.pacer.smoothed_interval >= po.hold * 1.02 &&
+        F.pacer.smoothed_interval <= po.hold * 2.05);
+    unsigned rs_generated = 0, rs_copied = 0, rs_native = 0;
+    if (plan.n) {
+        ng = plan.n - 1;  // extra presents, not number of interpolated samples
+        for (unsigned i=0; i<plan.n; i++) {
+            unsigned slot=plan.slot[i];
+            if (slot==VKFG_RS_CURRENT && i==plan.n-1) { rs_native++; continue; }
+            if (slot==VKFG_RS_PREVIOUS || slot==VKFG_RS_CURRENT) {
+                VkImageCopy c = {{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},
+                    {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{e.width,e.height,1}};
+                vka_barrier(cb);
+                vk.vkCmdCopyImage(cb, lsfg_chain_input(F.chain, count - (slot==VKFG_RS_PREVIOUS)),
+                    VK_IMAGE_LAYOUT_GENERAL,F.out[i]->img,VK_IMAGE_LAYOUT_GENERAL,1,&c);
+                rs_copied++;
+            } else {
+                lsfg_chain_generate_phase_to(F.chain,cb,count,slot,i);
+                rs_generated++;
+            }
+            if (i==plan.n-1) *replacement=F.out[i];
+        }
+    } else if (phase_on && ng == 1) lsfg_chain_generate_phase(F.chain, cb, count, ph.slot);
     else for (size_t g = 0; g < ng; g++) lsfg_chain_generate(F.chain, cb, count, ng, g);
     vka_barrier(cb);   // the outputs for the presents after this
     vk.vkEndCommandBuffer(cb);
@@ -371,8 +402,23 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
                        .commandBufferCount = 1, .pCommandBuffers = &cb};
     pthread_mutex_lock(&V.qmu); VkResult r = vk.vkQueueSubmit(V.q, 1, &si, F.fr[k].fence); pthread_mutex_unlock(&V.qmu);
     F.fr[k].held = im;   // the window texture stays alive until this submission is done
-    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("frame generation submission %d", r); ng = 0; vkfg_phase_reset(&F.phase); }
-    if (phase_on && VKA_ENV("DM_LSFG_ADAPTIVE_PHASE_LOG", 0)) {
+    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("frame generation submission %d", r); ng = 0; *replacement = NULL; vkfg_phase_reset(&F.phase); vkfg_rs_reset(&F.resample); }
+    if (rs_on && VKA_ENV("DM_LSFG_RESAMPLE_LOG", 0)) {
+        if (!r && plan.n) {
+            F.rs_pairs++; F.rs_interpolated += rs_generated; F.rs_previous += rs_copied;
+            F.rs_current += rs_native; F.rs_replaced += *replacement != NULL;
+            for (unsigned i=0; i<plan.n; i++) F.rs_error_ns += plan.error_ns[i];
+        } else F.rs_fallback++;
+        uint64_t attempts=F.rs_pairs+F.rs_fallback;
+        if (attempts==1 || attempts%120==0) {
+            uint64_t samples=F.rs_interpolated+F.rs_previous+F.rs_current;
+            VLOG("FG-V9 resample: pairs %llu fallback %llu, planned interpolated %llu copied endpoints %llu native endpoints %llu, replaced real %llu, quantization MAE %.3f ms",
+                (unsigned long long)F.rs_pairs,(unsigned long long)F.rs_fallback,(unsigned long long)F.rs_interpolated,
+                (unsigned long long)F.rs_previous,(unsigned long long)F.rs_current,(unsigned long long)F.rs_replaced,
+                samples ? F.rs_error_ns / samples / 1e6 : 0.0);
+        }
+    }
+    if (phase_on && !plan.n && VKA_ENV("DM_LSFG_ADAPTIVE_PHASE_LOG", 0)) {
         F.phase_resets += ph.reset;
         if (ng == 1 && ph.valid) {
             F.phase_counts[ph.slot]++; F.phase_valid++;
@@ -386,12 +432,13 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     }
     { static int last, left; int d = VKA_ENV("DM_LSFG_DUMP", 0);   // (see fg_dump)
       if (d != last) { last = d; left = d > 0 ? d : 0; }
-      if (left > 0 && ng) { left--; fg_dump(k, count, ng); } }
+      if (left > 0 && ng && !plan.n) { left--; fg_dump(k, count, ng); } }
     for (size_t g = 0; g < ng; g++) gen[g] = F.out[g];
-    F.prev_ng = ng;   // PEANUTS(upstream-candidate)
+    F.prev_ng = ng + (*replacement != NULL);   // FG-V9: any extra or replacement output contributes to FIFO pressure
+    if (plan.n && !r) F.pacer.issued = rs_generated;  // track actual interpolation cost for the probe
     double interval = po.interval;
     if (ng || po.fractional) *hold = po.hold;
-    int st2 = ng ? 1 : 2;
+    int st2 = (ng || *replacement) ? 1 : 2;
     static int was_capped;
     if (atomic_exchange(&g_state, st2) != st2 || (st2 == 2 && capped != was_capped)) {
         char why[96]; snprintf(why, sizeof why, "on, the display runs at %.0f Hz: no refresh left for a generated frame", rns ? 1e9 / (double)rns : 0.0);

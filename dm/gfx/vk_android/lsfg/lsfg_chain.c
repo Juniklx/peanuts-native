@@ -457,7 +457,9 @@ void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size
     generate_slot(c, cb, count, gen_slot(ngen, gen), gen);
 }
 void lsfg_chain_generate_phase(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, unsigned slot) {
-    // Always output zero; phase and output index are independent.
     generate_slot(c, cb, count, slot < LSFG_GENERATION_SLOTS ? slot : 0, 0);
+}
+void lsfg_chain_generate_phase_to(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, unsigned slot, unsigned out) {
+    generate_slot(c, cb, count, slot < LSFG_GENERATION_SLOTS ? slot : 0, out < LSFG_MAX_GENERATIONS ? out : 0);
 }
 #endif
