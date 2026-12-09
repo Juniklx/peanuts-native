@@ -65,3 +65,12 @@ static inline vkfg_rs_plan vkfg_rs_real_first(vkfg_rs_plan p, uint64_t interval_
     }
     return p;
 }
+
+// Number of actual shader generation calls, excluding native or copied endpoints.
+static inline unsigned vkfg_rs_motion_count(vkfg_rs_plan p, unsigned fallback_ng) {
+    if (!p.n) return fallback_ng;
+    unsigned motion=0;
+    for (unsigned i=0; i<p.n; i++)
+        motion += p.slot[i] != VKFG_RS_PREVIOUS && p.slot[i] != VKFG_RS_CURRENT;
+    return motion;
+}
