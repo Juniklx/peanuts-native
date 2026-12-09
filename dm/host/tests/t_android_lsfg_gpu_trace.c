@@ -8,9 +8,9 @@ int main(void) {
     assert(lsfg_tick_delta(UINT64_C(0xffffffff),0,32)==1);
     assert(lsfg_tick_delta(UINT64_C(0xfffa),UINT64_C(0x10003),8)==9);
     assert(lsfg_tick_delta(1,2,0)==0 && lsfg_tick_delta(1,2,65)==0);
-    // Start, copy, mip/alpha/beta, up to three full unpaired generations
+    // Start, input sync, copy, mip/alpha/beta, up to three full unpaired generations
     // (7 gamma + 3 delta + 1 generate each), final marker.
-    assert(5+3*11+1<=LSFG_T_MAX);
+    assert(6+3*11+1<=LSFG_T_MAX);
     puts("t_android_lsfg_gpu_trace: ok");
     return 0;
 }
