@@ -49,3 +49,19 @@ anchor:
     *s=(vkfg_rs){now,now+step,step,slots};
     return (vkfg_rs_plan){0};
 }
+
+// FG-V10: keep the latest native image, never copy/repeat an endpoint,
+// and spend at most one interpolation per input pair. Output count stays
+// on the V9 source grid; the final sample's temporal error is explicit.
+static inline vkfg_rs_plan vkfg_rs_real_first(vkfg_rs_plan p, uint64_t interval_ns) {
+    if (!p.n) return p;
+    unsigned last = p.n - 1;
+    p.slot[last] = VKFG_RS_CURRENT;
+    p.error_ns[last] = fabs(1.0 - p.alpha[last]) * interval_ns;
+    if (p.n == 2) {
+        if (p.slot[0] == VKFG_RS_PREVIOUS) p.slot[0] = 3; // 1/4
+        else if (p.slot[0] == VKFG_RS_CURRENT) p.slot[0] = 5; // 3/4
+        p.error_ns[0] = fabs(vkfg_phase_alpha(p.slot[0]) - p.alpha[0]) * interval_ns;
+    }
+    return p;
+}
