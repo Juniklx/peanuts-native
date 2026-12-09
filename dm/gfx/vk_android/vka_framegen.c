@@ -76,6 +76,7 @@ static struct {
     vkfg_rs resample;
     uint64_t rs_pairs, rs_fallback, rs_interpolated, rs_previous, rs_current, rs_replaced;
     double rs_error_ns;
+    uint64_t rs_v10_pairs, rs_v10_saved, rs_v10_blocks[6];
     uint64_t phase_counts[6], phase_resets, phase_valid;
     double phase_mid_error, phase_selected_error;
     double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
@@ -369,10 +370,22 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (!prev_present_ok) vkfg_rs_reset(&F.resample);
     // Do not bypass the base-rate probe or the FIFO guard. Two consecutive
     // warm inputs are required because shared alpha history spans two inputs.
-    vkfg_rs_plan plan = vkfg_rs_step(&F.resample, source_ns, po.hold, rs_on ? po.fractional_slots : 0,
-        warm && F.warm_streak >= 2 && F.pacer.limit && !po.throttled &&
-        !po.cooldown_skip && !F.pacer.fractional_cooldown && F.pacer.smoothed_interval >= po.hold * 1.02 &&
-        F.pacer.smoothed_interval <= po.hold * 2.05);
+    unsigned rs_block = !warm || F.warm_streak < 2 ? 1 : !F.pacer.limit ? 2 :
+        po.throttled || po.cooldown_skip || F.pacer.fractional_cooldown ? 3 :
+        F.pacer.smoothed_interval < po.hold * 1.02 || F.pacer.smoothed_interval > po.hold * 2.05 ? 4 : 0;
+    uint64_t rs_prev = F.resample.prev;
+    vkfg_rs_plan plan = vkfg_rs_step(&F.resample, source_ns, po.hold, rs_on ? po.fractional_slots : 0, !rs_block);
+    int rs_real_first = rs_on && VKA_ENV("DM_LSFG_RESAMPLE_REAL_FIRST", 1);
+    if (rs_real_first && plan.n) {
+        unsigned before = 0;
+        for (unsigned i = 0; i < plan.n; i++)
+            before += plan.slot[i] != VKFG_RS_PREVIOUS && plan.slot[i] != VKFG_RS_CURRENT;
+        plan = vkfg_rs_real_first(plan, source_ns - rs_prev);
+        unsigned after = plan.n - 1;
+        F.rs_v10_pairs++;
+        if (before > after) F.rs_v10_saved += before - after;
+    }
+    if (rs_on && !plan.n) F.rs_v10_blocks[rs_block ? rs_block : 5]++;
     unsigned rs_generated = 0, rs_copied = 0, rs_native = 0;
     if (plan.n) {
         ng = plan.n - 1;  // extra presents, not number of interpolated samples
@@ -416,6 +429,11 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
                 (unsigned long long)F.rs_pairs,(unsigned long long)F.rs_fallback,(unsigned long long)F.rs_interpolated,
                 (unsigned long long)F.rs_previous,(unsigned long long)F.rs_current,(unsigned long long)F.rs_replaced,
                 samples ? F.rs_error_ns / samples / 1e6 : 0.0);
+            VLOG("FG-V10 real-first: enabled %d pairs %llu avoided interpolation dispatches %llu; fallback warm/probe/FIFO/interval/grid %llu/%llu/%llu/%llu/%llu",
+                 rs_real_first, (unsigned long long)F.rs_v10_pairs, (unsigned long long)F.rs_v10_saved,
+                 (unsigned long long)F.rs_v10_blocks[1], (unsigned long long)F.rs_v10_blocks[2],
+                 (unsigned long long)F.rs_v10_blocks[3], (unsigned long long)F.rs_v10_blocks[4],
+                 (unsigned long long)F.rs_v10_blocks[5]);
         }
     }
     if (phase_on && !plan.n && VKA_ENV("DM_LSFG_ADAPTIVE_PHASE_LOG", 0)) {
