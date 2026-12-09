@@ -23,5 +23,20 @@ int main(void) {
     assert(vkfg_id_issue(&s, 1, 0, 0) == UINT32_MAX);
     assert(vkfg_id_issue(&s, 2, 0, 0) == 1);
     assert(!s.accepted[0] && !s.reported[1]);
+    vkfg_ids_reset(&s);
+    uint64_t ts=1000000000ull;
+    for(unsigned i=0;i<=100;i++) {
+        if(i) ts += i==100 ? 150000000ull : i>=96 ? 33000000ull : 16666667ull;
+        uint32_t id=vkfg_id_issue(&s,i+1,0,ts);
+        vkfg_id_result(&s,id,1);
+        assert(vkfg_id_report(&s,id,ts,8333333));
+    }
+    assert(s.window_count==100 && s.window_max_ns==150000000ull);
+    assert(vkfg_id_gap_percentile_ms(&s,95)==17);
+    assert(vkfg_id_gap_percentile_ms(&s,99)==33);
+    assert(vkfg_id_gap_percentile_ms(&s,100)==100);
+    vkfg_id_gap_window_reset(&s);
+    assert(!s.window_count && !s.window_max_ns && !vkfg_id_gap_percentile_ms(&s,99));
+    assert(s.reported[0]==101 && s.last_actual==ts);
     puts("t_android_fg_present_ids: ok"); return 0;
 }
