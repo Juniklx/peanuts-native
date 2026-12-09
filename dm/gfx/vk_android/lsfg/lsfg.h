@@ -57,7 +57,7 @@ typedef struct lsfg_chain lsfg_chain;
 lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_scale, VkImage outs[LSFG_MAX_GENERATIONS], VkImageView out_views[LSFG_MAX_GENERATIONS]);
 void lsfg_chain_free(lsfg_chain *c);   // the GPU must be done with it
 VkImage lsfg_chain_input(lsfg_chain *c, uint64_t count);   // the image game frame count is copied into (GENERAL layout)
-void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count);                            // after the copy: mipmaps, alpha, beta of frame count
+void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, int with_beta); // always mipmaps/alpha; beta only when requested
 void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, size_t gen);  // generation gen of ngen between frames count - 1 and count, into outs[gen]
 void lsfg_chain_generate_phase(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, unsigned slot);  // FG-V8: immutable timestamp slot into outs[0]
 void lsfg_chain_generate_phase_to(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, unsigned slot, unsigned out);
