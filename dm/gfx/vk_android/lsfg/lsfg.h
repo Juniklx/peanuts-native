@@ -29,6 +29,10 @@ typedef struct {
     float smoothed_interval, output_credit, probe_base_rate, unloaded_base_rate;
     size_t issued, probe_previous_limit, limit; uint32_t probe_failures, burst_streak;   // PEANUTS(upstream-candidate): sustained rate recovery across burst filter
     double below_since;   // decoupled: since when the base has been under min_base while generating (0 = not)
+    double recovery_since;   // FG-V2: time of the most recent recoverable gap
+    float recovery_nominal_s;   // FG-V2: expected interval; zero disables adaptive recovery
+    uint32_t recovery_streak;
+    int fixed_hold_grid;   // FG-V2: opt-in fixed 2x near nominal display cadence
     float fixed_recovery_s;   // FG-V1: opt-in shorter recovery for fixed 2x; zero retains the original duration
     float min_base;   // set by the caller with decoupled: the floor (DM_LSFG_MIN_FPS, default 30; 0 = none)
     int decoupled;   // set by the caller: the game's speed follows its measured rate (the host's frame limiter), so a slower base does not slow the game down

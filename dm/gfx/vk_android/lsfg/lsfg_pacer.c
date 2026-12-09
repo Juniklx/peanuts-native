@@ -33,6 +33,8 @@ void lsfg_pacer_reset(lsfg_pacer *p) { memset(p, 0, sizeof *p); }
 static void stabilize(lsfg_pacer *p, double now, int fixed_2x) {
     double duration = fixed_2x && p->fixed_recovery_s > 0 && p->fixed_recovery_s < STABILIZATION_DURATION ? p->fixed_recovery_s : STABILIZATION_DURATION;
     p->stable_until = now + duration; p->probe_until = 0; p->deficit_since = 0;
+    p->recovery_since = fixed_2x && duration < STABILIZATION_DURATION ? now : 0;
+    p->recovery_streak = 0;
     p->smoothed_interval = 0; p->output_credit = 0;
 }
 static void defer_evaluations(lsfg_pacer *p, double amount) {
@@ -107,7 +109,7 @@ lsfg_plan lsfg_pacer_plan_paced(lsfg_pacer *p, size_t capacity, int multiplier, 
         if (target > 0 && target * BURST_TARGET_RATIO > burst) burst = target * BURST_TARGET_RATIO;
         // PEANUTS(upstream-candidate): reject short drained-queue bursts (< 5 frames) while allowing sustained rate recoveries, clamped to the burst bound
         if (1.0f / raw_interval > burst) {
-            if (++p->burst_streak < 5) { defer_evaluations(p, raw_interval); p->output_credit = 0; return none; }
+            if (++p->burst_streak < 5) { p->recovery_streak = 0; defer_evaluations(p, raw_interval); p->output_credit = 0; return none; }
             min_interval = 1.0f / burst;
         }
     }
@@ -120,8 +122,17 @@ lsfg_plan lsfg_pacer_plan_paced(lsfg_pacer *p, size_t capacity, int multiplier, 
         p->unloaded_base_rate = p->unloaded_base_rate > 0 ? p->unloaded_base_rate + (measured - p->unloaded_base_rate) * INTERVAL_SMOOTHING : measured;
     }
     if (p->stable_until) {
-        if (now < p->stable_until) return none;
-        p->stable_until = 0;
+        // FG-V2: only real, consecutive near-nominal arrivals can end a fixed-2x recovery early.
+        // Do not treat FIFO-deblocked synthetic samples or rapid queue drains as stable input.
+        int adaptive = !target_rate && multiplier == 2 && p->recovery_since > 0 &&
+                       p->fixed_recovery_s > 0 && p->recovery_nominal_s > 0;
+        if (adaptive && raw_interval >= p->recovery_nominal_s * 0.75f &&
+            raw_interval <= p->recovery_nominal_s * 1.25f && !min_interval) {
+            if (p->recovery_streak < 4) p->recovery_streak++;
+        } else p->recovery_streak = 0;
+        int early = adaptive && p->recovery_streak >= 3 && now - p->recovery_since >= 0.100;
+        if (now < p->stable_until && !early) return none;
+        p->stable_until = 0; p->recovery_since = 0; p->recovery_streak = 0;
     }
     if (!target_rate) {
         p->limit = zmin((size_t)(multiplier - 1), ceiling);   // Settings::FrameGenGenerations

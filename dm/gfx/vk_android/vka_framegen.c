@@ -293,6 +293,9 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     F.pacer.fixed_recovery_s = VKA_ENV("DM_LSFG_FAST_RECOVERY", 1) ? 0.25f : 0.0f;
     // DM_VK_FG_REFRESH_CAP=0: no cap (a driver whose display timing reports a refresh the panel does not run at)
     uint64_t rns = VKA_ENV("DM_VK_FG_REFRESH_CAP", 1) ? vka_refresh_ns() : 0;
+    int aligned = vka_fg_fixed_grid(mult, target, period, rns, F.pacer.decoupled);
+    F.pacer.recovery_nominal_s = aligned && VKA_ENV("DM_LSFG_ADAPT_RECOVERY", 1) ? (float)period : 0.0f;
+    F.pacer.fixed_hold_grid = VKA_ENV("DM_LSFG_FIXED_GRID_HOLD", 1);
     uint64_t count = F.count;
     // PEANUTS(upstream-candidate): break FIFO/display_timing slowdown feedback loop in vka_fg_pace_step
     vka_fg_pace_out po = vka_fg_pace_step(&F.pacer, &F.count, &F.warm_streak, LSFG_MAX_GENERATIONS, mult, target, period, rns, mono_s(), F.prev_ng, acq_s, game_wait_s);
@@ -356,9 +359,9 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     // FG-V1: log transitions only; no per-frame I/O unless the existing trace is requested.
     { static int previous = -1; int state = ng ? 1 : capped ? 2 : !warm ? 3 : 4;
       if (VKA_ENV("DM_LSFG_RECOVERY_LOG", 0) && state != previous)
-          VLOG("FG-V1: %s (warm streak %u, base interval %.1f ms, recovery remaining %.1f ms, hold %.1f ms, submit %d)",
+          VLOG("FG-V2: %s (warm streak %u, base interval %.1f ms, recovery remaining %.1f ms, hold %.1f ms, fixed grid %d, submit %d)",
                state == 1 ? "generating" : state == 2 ? "refresh capped" : state == 3 ? "warming or recovering" : "no generation planned or submit failed",
-               F.warm_streak, interval * 1e3, F.pacer.stable_until > tnow ? (F.pacer.stable_until - tnow) * 1e3 : 0.0, po.hold * 1e3, r);
+               F.warm_streak, interval * 1e3, F.pacer.stable_until > tnow ? (F.pacer.stable_until - tnow) * 1e3 : 0.0, po.hold * 1e3, po.fixed_grid, r);
       previous = state; }
     was_capped = st2 == 2 && capped;
     vka_fps_fg(st2, (int)ng + 1);

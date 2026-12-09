@@ -17,7 +17,15 @@ typedef struct {
     int throttled;
     double interval;
     double hold;
+    int fixed_grid;
 } vka_fg_pace_out;
+
+// FG-V2: only the fixed x2, two-refresh nominal cadence is eligible. In particular,
+// do not quantize 29 FPS, 60 FPS on 60 Hz, target mode, or decoupled games.
+static inline int vka_fg_fixed_grid(int mult, int target, double period, uint64_t rns, int decoupled) {
+    double r = (double)rns / 1e9;
+    return !decoupled && mult == 2 && !target && rns && fabs(period - 2.0 * r) <= 0.02 * period;
+}
 
 static inline vka_fg_pace_out vka_fg_pace_step(lsfg_pacer *pacer, uint64_t *count, uint32_t *warm_streak,
                                                size_t capacity, int mult, int target, double period, uint64_t rns,
@@ -58,6 +66,13 @@ static inline vka_fg_pace_out vka_fg_pace_step(lsfg_pacer *pacer, uint64_t *coun
         double r = o.hold * 1e9 / (double)rns, w = floor(r), n = round(r);
         if (w >= 1.0 && r - w <= 0.15) o.hold = w * (double)rns / 1e9;
         else if (n >= 1.0 && n > r && n - r <= 0.02) o.hold = n * (double)rns / 1e9;
+    }
+    // At 30/60, a modest render hitch must not also stretch every queued output image.
+    // Leave genuinely slow input (> 1.5 nominal periods), other display ratios and other modes alone.
+    if (ng == 1 && pacer->fixed_hold_grid && vka_fg_fixed_grid(mult, target, period, rns, pacer->decoupled) &&
+        interval <= 1.5 * period) {
+        o.hold = (double)rns / 1e9;
+        o.fixed_grid = 1;
     }
     return o;
 }

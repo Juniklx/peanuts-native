@@ -344,6 +344,41 @@ int main(void) {
         CHECK(resumed == (mode == 1), "short recovery applies only to enabled fixed x2 mode=%d", mode);
     }
 
+    // FG-V2: actual stable arrivals can recover early; bursts and irregular arrivals cannot.
+    for (int mode = 0; mode < 3; mode++) {
+        lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
+        p.fixed_recovery_s = 0.25f;
+        p.recovery_nominal_s = mode == 0 ? 0.0f : (float)P30;
+        double t = 10.0; uint64_t rns = 16658337;
+        for (int i = 0; i < 30; i++, t += P30)
+            vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 0, P30, rns, t, 1, 0, P30);
+        t += 0.18;
+        vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 0, P30, rns, t, 1, 0, P30);
+        int resumed = 0;
+        for (int i = 0; i < 5; i++) {
+            t += mode == 2 ? (i % 2 ? 0.060 : 0.005) : P30;
+            vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 0, P30, rns, t, 0, 0, P30);
+            resumed |= o.ng > 0;
+        }
+        CHECK(resumed == (mode == 1), "adaptive recovery stable-only mode=%d resumed=%d", mode, resumed);
+    }
+
+    // FG-V2: the 60.03 Hz grid survives 44 ms real-frame intervals, without
+    // imposing the fixed cadence on genuine 15 FPS input or incompatible targets.
+    for (int mode = 0; mode < 4; mode++) {
+        lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
+        p.fixed_hold_grid = mode != 0;
+        double t = 10.0, dt = mode == 3 ? 1.0 / 15.0 : 0.044;
+        double per = mode == 2 ? 1.0 / 29.0 : P30;
+        uint64_t rns = 16658337;
+        vka_fg_pace_out o = {0};
+        for (int i = 0; i < 60; i++, t += dt)
+            o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 0, per, rns, t, 1, 0, dt);
+        CHECK(o.ng == 1 && o.fixed_grid == (mode == 1), "fixed hold eligibility mode=%d", mode);
+        if (mode == 1) CHECK(fabs(o.hold - rns / 1e9) < 1e-7, "FG-V2 exact refresh hold");
+        else CHECK(o.hold > 0.019, "FG-V2 fallback preserved mode=%d hold=%f", mode, o.hold);
+    }
+
     if (fails) { printf("t_android_fgpace: %d failed\n", fails); return 1; }
     printf("t_android_fgpace: ok\n");
     return 0;
