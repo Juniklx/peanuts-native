@@ -14,12 +14,19 @@ typedef struct {
     VkQueryPool pool;
     PFN_vkCmdWriteTimestamp write;
     uint32_t base, n;
-    unsigned char kind[LSFG_T_MAX];
+    unsigned char kind[LSFG_T_MAX], level[LSFG_T_MAX];
+    unsigned reused_seeds;
 } lsfg_gpu_trace;
 static inline void lsfg_trace_mark(lsfg_gpu_trace *t, VkCommandBuffer cb, unsigned kind) {
     if (!t || t->n >= LSFG_T_MAX) return;
     t->kind[t->n] = (unsigned char)kind;
+    t->level[t->n] = 255;
     t->write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, t->pool, t->base + t->n);
     t->n++;
+}
+static inline void lsfg_trace_level(lsfg_gpu_trace *t, VkCommandBuffer cb, unsigned kind, unsigned level) {
+    if (!t || t->n >= LSFG_T_MAX) return;
+    lsfg_trace_mark(t, cb, kind);
+    t->level[t->n-1] = (unsigned char)level;
 }
 #endif
