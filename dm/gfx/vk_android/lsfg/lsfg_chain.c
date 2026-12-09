@@ -13,6 +13,7 @@
 #if defined(__ANDROID__)
 #include "../vka.h"
 #include "lsfg.h"
+#include "lsfg_dispatch_plan.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +22,8 @@
 #define LSFG_MOTION_FORMAT VK_FORMAT_R16G16B16A16_SFLOAT
 enum { HIST = 3, MIPS = 7, ALPHA_STAGES = 4, BETA_STAGES = 5, BETA_OUTPUTS = 6, GAMMA_STAGES = 5, DELTA_STAGES = 10, DELTA_N = 3, FIRST_DELTA_LEVEL = 4,
        MAX_IMAGES = 192, MAX_UBO = 48, DESCRIPTORS_PER_TYPE = 4096, FIXED_SETS = 64, SETS_PER_SLOT = 112 };
+
+_Static_assert(GAMMA_STAGES == 5 && DELTA_STAGES == 10, "FG-V11 dispatch schedule");
 
 typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkExtent2D ext; VkFormat fmt; } limg;
 typedef struct { VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline pipe; } lpass;
@@ -415,7 +418,7 @@ int lsfg_chain_debug_images(lsfg_chain *c, lsfg_dbg_img *out, int max) {
 }
 
 // LsfgChain::DispatchShared: mipmaps of the new frame, the 4 alpha stages at every level, beta
-void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count) {
+void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, int with_beta) {
     barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     run(cb, &c->mip_pass, c->mip_sets[count % 2], groups(c->flow_ext.width, 6), groups(c->flow_ext.height, 6));
@@ -429,6 +432,8 @@ void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count) {
             vk.vkCmdDispatch(cb, groups(e.width, 3), groups(e.height, 3), 1);
         }
     }
+    // Alpha history must advance on every warm input; beta is pair-local scratch.
+    if (!with_beta) return;
     VkExtent2D e = c->beta_t1[0]->ext; uint32_t gx = groups(e.width, 3), gy = groups(e.height, 3);
     cbar(cb); run(cb, &c->beta_pass[0], c->beta_first[count % HIST], gx, gy);
     for (int s = 1; s < BETA_STAGES - 1; s++) { cbar(cb); run(cb, &c->beta_pass[s], c->beta_sets[s - 1], gx, gy); }
@@ -438,17 +443,34 @@ void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count) {
 // LsfgChain::DispatchGeneration: gamma at each level (delta at the finest three) for the generation's slot, then generate into its output
 static void generate_slot(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t slot, size_t gen) {
     int h = (int)(count % HIST);
+    int paired = VKA_ENV("DM_LSFG_PAIR_BARRIERS", 0) != 0;
     for (int i = 0; i < MIPS; i++) {
         __typeof__(c->gamma[0]) *g = &c->gamma[i];
         VkExtent2D e = g->t1[0]->ext; uint32_t gx = groups(e.width, 3), gy = groups(e.height, 3);
-        cbar(cb); run(cb, &c->gamma_pass[0], g->g[slot].first[h], gx, gy);
-        for (int k = 1; k < GAMMA_STAGES; k++) { cbar(cb); run(cb, &c->gamma_pass[k], g->g[slot].sets[k - 1], gx, gy); }
-        if (i < FIRST_DELTA_LEVEL) continue;
+        if (i < FIRST_DELTA_LEVEL) {
+            cbar(cb); run(cb, &c->gamma_pass[0], g->g[slot].first[h], gx, gy);
+            for (int k = 1; k < GAMMA_STAGES; k++) { cbar(cb); run(cb, &c->gamma_pass[k], g->g[slot].sets[k - 1], gx, gy); }
+            continue;
+        }
         __typeof__(c->delta[0]) *d = &c->delta[i - FIRST_DELTA_LEVEL];
-        cbar(cb); run(cb, &c->delta_pass[0], d->g[slot].first[h], gx, gy);
-        for (int k = 1; k <= 4; k++) { cbar(cb); run(cb, &c->delta_pass[k], d->g[slot].sets[k - 1], gx, gy); }
-        cbar(cb); run(cb, &c->delta_pass[5], d->g[slot].sixth[h], gx, gy);
-        for (int k = 6; k < DELTA_STAGES; k++) { cbar(cb); run(cb, &c->delta_pass[k], d->g[slot].sets[k - 2], gx, gy); }
+        // Gamma and delta at THIS level only read common alpha/beta inputs.
+        // Delta reads the PREVIOUS gamma level, never this level's output.
+        // Their writable images are distinct; retain barriers between each
+        // chain's stages, between levels and before final output.
+        for (unsigned step = 0; step < lsfg_fine_steps(paired); step++) {
+            lsfg_fine_step p = lsfg_fine_at(paired, step);
+            cbar(cb);
+            if (p.gamma >= 0) {
+                int k = p.gamma;
+                run(cb, &c->gamma_pass[k], k == 0 ? g->g[slot].first[h] : g->g[slot].sets[k-1], gx, gy);
+            }
+            if (p.delta >= 0) {
+                int k = p.delta;
+                VkDescriptorSet set = k == 0 ? d->g[slot].first[h] :
+                    k == 5 ? d->g[slot].sixth[h] : d->g[slot].sets[k < 5 ? k-1 : k-2];
+                run(cb, &c->delta_pass[k], set, gx, gy);
+            }
+        }
     }
     cbar(cb);
     run(cb, &c->gen_pass, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 4), groups(c->out_ext.height, 4));
