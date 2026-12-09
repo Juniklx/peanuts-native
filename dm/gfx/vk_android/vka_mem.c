@@ -40,6 +40,7 @@
 #include "vka_fd_alias.h"
 #include "vka_fileback.h"
 #include "vka_holes.h"   // PEANUTS: ranges given back inside a placed segment
+#include "vka_giveback.h"   // FG-V4: small give-back scratch
 #include "../../host/plat/plat_guestmap.h"
 
 static void fb_placed(uintptr_t lo, uintptr_t hi);           // File-backed pools (below): a placement took [lo, hi) from the file
@@ -693,8 +694,11 @@ static int compact(uintptr_t lo, uintptr_t hi, int rw_held);
 // PEANUTS end
 static void unplace(const seg_t *sp) {
     seg_t s = *sp; size_t n = s.hi - s.lo;
+    int trace = VKA_ENV("DM_VK_GIVEBACK_TRACE", 0);
+    uint64_t gb0 = trace ? mono_ns() : 0;
     uint64_t fence = vka_fence_last();
     int waited = vka_wait_done(fence, vka_hang_ns()) && !vka_hung();
+    uint64_t gb_wait = trace ? mono_ns() : 0;
     prun pr0[MAXRUN], *pr = pr0; int npr = prot_runs(s.lo, s.hi, pr, MAXRUN), nread = npr, exact = prot_known(pr, &npr, s.lo, s.hi);   // PEANUTS: pr may be the list below
     // PEANUTS begin: runs that were not read are taken as readable, and the copy below would fault on a hole the host holds inaccessible (a segment split by the
     // tracker and by holes has more runs than one read takes): then each hole's own runs, the placed parts between them read-write as before
@@ -712,14 +716,25 @@ static void unplace(const seg_t *sp) {
     size_t npages = n >> 12, nbm = (npages + 63) >> 6, nz_cnt = 0;
     uint64_t nz0[128], *nz = nbm <= 128 ? nz0 : calloc(nbm, sizeof *nz);
     if (nz == nz0) memset(nz0, 0, nbm * sizeof *nz0);
+    // FG-V4: allocate before swap_begin, release after swap_end. Avoid temporary
+    // mmap/munmap for small segments; on malloc failure use the original path.
+    // No change to fence, guest protections, driver unmap/free or fixed-map ordering.
+    uint8_t *small = nz && vkgb_small_eligible(n) && VKA_ENV("DM_VK_GIVEBACK_SMALL", 0) ? malloc(n) : NULL;
+    uint64_t gb_prot = trace ? mono_ns() : 0;
     // PEANUTS end
     swap_begin(s.lo, s.hi);
     prot_readonly(pr, npr);
-    uint8_t *t = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint64_t gb_lock = trace ? mono_ns() : 0;
+    uint8_t *t = small ? small : mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (t != MAP_FAILED)
         for (int k = 0; k < npr; k++) {
             if (pr[k].prot < 0 || !(pr[k].prot & PROT_READ)) continue;
             for (uintptr_t a = pr[k].lo; a < pr[k].hi; a += 4096) {   // PEANUTS: single-pass read + non-zero bitmap
+                if (small) {
+                    size_t off = a - s.lo, idx = off >> 12;
+                    if (vkgb_save_page(small + off, (const void *)a)) { nz[idx >> 6] |= 1ull << (idx & 63); nz_cnt++; }
+                    continue;
+                }
                 uint64_t pg[512], o = 0; memcpy(pg, (const void *)a, 4096);
                 for (int j = 0; j < 512 && !o; j++) o |= pg[j];
                 if (o) {
@@ -730,6 +745,7 @@ static void unplace(const seg_t *sp) {
                 }
             }
         }
+    uint64_t gb_copy = trace ? mono_ns() : 0;
     if (!s.fd_alias) unmap_placed(s.mem);   // the exported alias is replaced below before its independent driver map is freed
     // DM_VK_UNPLACE_REMAP=1 (experiment, off): map the memory again where the driver likes, so that the address the driver keeps is outside the guest range, then move the
     // pages in before the free (no hole, if the driver's free takes down only its last map). Checked after the free: a range the free took down anyway is [RED]
@@ -743,6 +759,7 @@ static void unplace(const seg_t *sp) {
     // reserved after an unmap with VK_MEMORY_UNMAP_RESERVE_BIT_EXT, as the extension specifies (the application owns the range from the unmap on), has no hole: the
     // mremap replaces that reservation. DM_VK_UNPLACE_REMAP is the experiment for a driver that does not (not yet tried on the phone)
     if (!s.fd_alias && t != MAP_FAILED) sw_hole_check(s.lo, n, waited && !elsewhere, "giving back pool memory");
+    uint64_t gb_driver = trace ? mono_ns() : 0;
     if (t == MAP_FAILED) {
         VRED_ONCE("giving back pool memory %#lx+%#zx: no anonymous pages with its bytes: they are lost", (unsigned long)s.lo, n);
         sw_mmap_fixed(s.lo, n);
@@ -751,7 +768,8 @@ static void unplace(const seg_t *sp) {
         if (dst == MAP_FAILED) {
             VRED_ONCE("giving back pool memory %#lx+%#zx: fixed map failed (errno %d)", (unsigned long)s.lo, n, errno);
         } else if (nz_cnt) {   // PEANUTS begin: copy only non-zero pages back into fresh anonymous memory
-            if (!nz || nz_cnt == npages) memcpy(dst, t, n);
+            if (small) vkgb_restore_small(dst, small, n, nz[0]);
+            else if (!nz || nz_cnt == npages) memcpy(dst, t, n);
             else for (size_t w = 0; w < nbm; w++) {
                 uint64_t bits = nz[w];
                 while (bits) {
@@ -761,8 +779,9 @@ static void unplace(const seg_t *sp) {
                 }
             }
         }   // PEANUTS end
-        munmap(t, n);
+        if (!small) munmap(t, n);
     }
+    uint64_t gb_restore = trace ? mono_ns() : 0;
     if (s.fd_alias) seg_free(&s, waited, fence);
     if (elsewhere) {
         vk.vkUnmapMemory(V.dev, s.mem); seg_free(&s, waited, fence);
@@ -775,7 +794,27 @@ static void unplace(const seg_t *sp) {
     swap_end_ok(t != MAP_FAILED && exact);   // (marked as well when a call failed, e.g. the mremap and its fallback map)
     swap_end();
     // PEANUTS begin: free bitmap and log sparse give-back stats outside swap
+    int used_small = small != NULL;
+    free(small);
     if (nz && nz != nz0) free(nz);
+    if (trace) {
+        uint64_t end = mono_ns();
+        uint64_t v[7] = {gb_wait - gb0, gb_prot - gb_wait, gb_lock - gb_prot,
+                         gb_copy - gb_lock, gb_driver - gb_copy, gb_restore - gb_driver, end - gb_restore};
+        static _Atomic uint64_t calls, small_calls, small_bytes, sums[7], slow_logs;
+        for (int j = 0; j < 7; j++) atomic_fetch_add_explicit(&sums[j], v[j], memory_order_relaxed);
+        if (used_small) { atomic_fetch_add(&small_calls, 1); atomic_fetch_add(&small_bytes, n); }
+        uint64_t k = atomic_fetch_add(&calls, 1) + 1;
+        if (end - gb0 >= 10000000ull && atomic_fetch_add(&slow_logs, 1) < 48)
+            VLOG("FG-V4 give-back slow: %zu KiB small %d fence %llu waited %d total %.2f ms, fence %.2f, protection %.2f, swap lock %.2f, copy %.2f, driver+hole %.2f, restore %.2f, tail %.2f",
+                 n >> 10, used_small, (unsigned long long)fence, waited, (end - gb0) / 1e6,
+                 v[0] / 1e6, v[1] / 1e6, v[2] / 1e6, v[3] / 1e6, v[4] / 1e6, v[5] / 1e6, v[6] / 1e6);
+        if (k <= 4 || !(k & 31))
+            VLOG("FG-V4 give-back totals: %llu calls, %llu small (%.2f MiB), fence %.2f ms, protection %.2f, swap lock %.2f, copy %.2f, driver+hole %.2f, restore %.2f, tail %.2f",
+                 (unsigned long long)k, (unsigned long long)atomic_load(&small_calls), atomic_load(&small_bytes) / 1048576.0,
+                 atomic_load(&sums[0]) / 1e6, atomic_load(&sums[1]) / 1e6, atomic_load(&sums[2]) / 1e6,
+                 atomic_load(&sums[3]) / 1e6, atomic_load(&sums[4]) / 1e6, atomic_load(&sums[5]) / 1e6, atomic_load(&sums[6]) / 1e6);
+    }
     static _Atomic uint64_t g_unp_n, g_unp_pg, g_unp_nz, g_unp_ns;
     uint64_t unp_n = atomic_fetch_add(&g_unp_n, 1) + 1;
     uint64_t unp_pg = atomic_fetch_add(&g_unp_pg, npages) + npages;
