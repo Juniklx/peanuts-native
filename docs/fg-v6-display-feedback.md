@@ -1,0 +1,4 @@
+# FG-V6 (experimental)
+Based on validated FG-V5 e66003792531; upstream contribution branches untouched.
+DM_VK_FG_PRESENT_IDS=1 assigns unique nonzero display IDs per swapchain while preserving 64-bit guest tickets. Reports are matched to real/generated entries in a 512-entry ring, deduplicated, and counted. Expired or pending reports are unknown, not assumed dropped; out-of-order timings excluded from gap histogram. Driver feedback is not optical verification. The switch applies at swapchain creation.
+DM_LSFG_ADAPTIVE_GUARD=1 adds a three-clear-input cooldown after two consecutive FIFO-limited inputs. No accumulated synthetic debt; no change to fixed mode, shaders, fences, memory policy or image quality. Both switches default off. Test with same 1.5x/Flow50/60 Hz DeX configuration. Compare real/accepted/reported rates and subjective fluidity with FG-V5.

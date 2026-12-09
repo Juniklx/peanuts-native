@@ -18,7 +18,7 @@ typedef struct {
     double interval;
     double hold;
     int fixed_grid;
-    int fractional, backpressure_skip;
+    int fractional, backpressure_skip, cooldown_skip;
 } vka_fg_pace_out;
 
 // FG-V5 is deliberately restricted to a 60 Hz-class panel, target 60 and a
@@ -44,10 +44,10 @@ static inline vka_fg_pace_out vka_fg_pace_step(lsfg_pacer *pacer, uint64_t *coun
     if ((pacer->fractional_target_hz > 0) != o.fractional) {
         // Drop mode-specific debt, probes and smoothing, but retain the caller's
         // settings and chain input index. Rewarm before using history again.
-        int decoupled = pacer->decoupled, enabled = pacer->fractional_60, grid = pacer->fixed_hold_grid;
+        int decoupled = pacer->decoupled, enabled = pacer->fractional_60, grid = pacer->fixed_hold_grid, guard = pacer->fractional_guard;
         float floor = pacer->min_base, recovery = pacer->fixed_recovery_s, nominal = pacer->recovery_nominal_s;
         lsfg_pacer_reset(pacer);
-        pacer->decoupled = decoupled; pacer->fractional_60 = enabled; pacer->fixed_hold_grid = grid;
+        pacer->decoupled = decoupled; pacer->fractional_60 = enabled; pacer->fixed_hold_grid = grid; pacer->fractional_guard = guard;
         pacer->min_base = floor; pacer->fixed_recovery_s = recovery; pacer->recovery_nominal_s = nominal;
         *warm_streak = 0; prev_ng = 0;
     }
@@ -82,7 +82,21 @@ static inline vka_fg_pace_out vka_fg_pace_step(lsfg_pacer *pacer, uint64_t *coun
     // If FIFO is already holding up the real frame, discard this opportunity
     // (and any credit), rather than trying to catch up by adding more images.
     if (o.fractional) {
+        if (pacer->fractional_guard) {
+            // Two consecutive FIFO-limited inputs trigger a short bounded
+            // cooldown. Do not carry credit through it or increase the limit.
+            // A single isolated acquire stall retains the FG-V5 behavior.
+            if (o.throttled) {
+                if (pacer->fractional_stall_streak < 2) pacer->fractional_stall_streak++;
+                if (pacer->fractional_stall_streak >= 2) pacer->fractional_cooldown = 3;
+            } else pacer->fractional_stall_streak = 0;
+        } else pacer->fractional_stall_streak = pacer->fractional_cooldown = 0;
         if (ng && o.throttled) { ng = 0; o.backpressure_skip = 1; }
+        if (pacer->fractional_cooldown) {
+            if (ng) { ng = 0; o.cooldown_skip = 1; }
+            pacer->output_credit = 0;
+            if (!o.throttled) pacer->fractional_cooldown--;
+        }
         if (o.throttled) pacer->output_credit = 0;
         pacer->issued = ng;
     }

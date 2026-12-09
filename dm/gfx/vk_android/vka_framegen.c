@@ -297,6 +297,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     F.pacer.recovery_nominal_s = aligned && VKA_ENV("DM_LSFG_ADAPT_RECOVERY", 1) ? (float)period : 0.0f;
     F.pacer.fixed_hold_grid = VKA_ENV("DM_LSFG_FIXED_GRID_HOLD", 1);
     F.pacer.fractional_60 = VKA_ENV("DM_LSFG_ADAPTIVE_60", 0);
+    F.pacer.fractional_guard = VKA_ENV("DM_LSFG_ADAPTIVE_GUARD", 0);
     uint64_t count = F.count;
     // PEANUTS(upstream-candidate): break FIFO/display_timing slowdown feedback loop in vka_fg_pace_step
     vka_fg_pace_out po = vka_fg_pace_step(&F.pacer, &F.count, &F.warm_streak, LSFG_MAX_GENERATIONS, mult, target, period, rns, mono_s(), F.prev_ng, acq_s, game_wait_s);
@@ -366,23 +367,23 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
       previous = state; }
     // FG-V5: real-only frames are expected, not a recovery failure. Log window
     // totals rather than a line on each selective generation transition.
-    { static double start; static unsigned real, generated, skips, unready;
+    { static double start; static unsigned real, generated, skips, cooldown_skips, unready;
       static int last_mode;
-      if (po.fractional != last_mode) { start = 0; real = generated = skips = unready = 0; last_mode = po.fractional; }
+      if (po.fractional != last_mode) { start = 0; real = generated = skips = cooldown_skips = unready = 0; last_mode = po.fractional; }
       if (po.fractional && VKA_ENV("DM_LSFG_ADAPTIVE_LOG", 0)) {
           if (!start) start = tnow;
           else {
-              real++; generated += (unsigned)ng; skips += (unsigned)po.backpressure_skip; unready += !warm;
+              real++; generated += (unsigned)ng; skips += (unsigned)po.backpressure_skip; cooldown_skips += (unsigned)po.cooldown_skip; unready += !warm;
               double elapsed = tnow - start;
               if (elapsed >= 2.0) {
-                  VLOG("FG-V5 adaptive: %.2f s, real %u (%.1f/s), generated %u (%.1f/s), planned output %.1f/s, base estimate %.1f fps, limit %zu, FIFO skips %u, unready %u, hold %.2f ms",
+                  VLOG("FG-V6 adaptive: %.2f s, real %u (%.1f/s), generated %u (%.1f/s), planned output %.1f/s, base estimate %.1f fps, limit %zu, FIFO skips %u, cooldown skips %u, unready %u, hold %.2f ms",
                        elapsed, real, real / elapsed, generated, generated / elapsed, (real + generated) / elapsed,
                        F.pacer.smoothed_interval > 0 ? 1.0 / F.pacer.smoothed_interval : 0.0,
-                       F.pacer.limit, skips, unready, po.hold * 1e3);
-                  start = tnow; real = generated = skips = unready = 0;
+                       F.pacer.limit, skips, cooldown_skips, unready, po.hold * 1e3);
+                  start = tnow; real = generated = skips = cooldown_skips = unready = 0;
               }
           }
-      } else { start = 0; real = generated = skips = unready = 0; }
+      } else { start = 0; real = generated = skips = cooldown_skips = unready = 0; }
     }
     was_capped = st2 == 2 && capped;
     vka_fps_fg(st2, (int)ng + 1);

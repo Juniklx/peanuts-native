@@ -412,6 +412,29 @@ int main(void) {
           !vka_fg_fractional_eligible(1, 60, P60, 8333333),
           "fractional guard leaves fixed mode, 30fps cap and 120Hz unchanged");
 
+    // FG-V6: two successive stalls arm the guard; real-only frames continue
+    // and three clear inputs exhaust it without retaining output credit.
+    {
+        lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
+        p.fractional_60 = p.fractional_guard = 1;
+        double t = 10.0; const uint64_t rns = 16666667;
+        for (int i = 0; i < 240; i++, t += P30)
+            vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, 1, 0, P30);
+        for (int i = 0; i < 2; i++, t += P30) {
+            vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, 1, 0.012, 0);
+            CHECK(!o.ng, "guard FIFO stall %d", i);
+        }
+        CHECK(p.fractional_cooldown == 3, "guard must arm after two stalls");
+        for (int i = 0; i < 3; i++, t += P30) {
+            vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, 0, 0, P30);
+            CHECK(!o.ng && p.output_credit == 0 && p.fractional_cooldown == (unsigned)(2-i), "guard cooldown %d", i);
+        }
+        int generated = 0;
+        for (int i = 0; i < 120; i++, t += P30)
+            generated += (int)vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, 0, 0, P30).ng;
+        CHECK(generated > 0, "guard must allow generation to resume");
+    }
+
     if (fails) { printf("t_android_fgpace: %d failed\n", fails); return 1; }
     printf("t_android_fgpace: ok\n");
     return 0;

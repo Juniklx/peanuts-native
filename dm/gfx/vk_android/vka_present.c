@@ -22,6 +22,7 @@
 #include "vka_present_fit.h"
 #include "vka_ovl.h"
 #include "vka_panel.h"   // PEANUTS: the panel's measured refresh grid (DM_VK_PACE_PANEL, DM_VK_PRESENT_GRID)
+#include "vka_fg_present_ids.h"
 #include <android/native_window.h>
 #include <dlfcn.h>
 #include <math.h>
@@ -106,6 +107,28 @@ static _Atomic uint64_t g_panel_ns, g_panel_seed;
 static uint64_t g_fg_acq_ns, g_fg_gpu_ns;   // PEANUTS(upstream-candidate): present-thread only: swapchain acquire and game GPU-fence waits over one game frame
 static int g_recreate;
 static struct { uint64_t n; double t; } g_pres[PRING];
+// FG-V6: opt-in for a swapchain's entire lifetime, not switched midway.
+static vkfg_ids g_fg_ids;
+static int g_fg_ids_on;
+static uint64_t g_fg_ids_log_ns;
+static void fg_ids_summary(int force) {
+    if (!g_fg_ids_on) return;
+    uint64_t now = now_ns();
+    if (!force && now - g_fg_ids_log_ns < 2000000000ull) return;
+    if (!g_fg_ids.accepted[0] && !g_fg_ids.accepted[1]) return;
+    g_fg_ids_log_ns = now;
+    vkfg_ids *s = &g_fg_ids;
+    double span = s->last_actual > s->first_actual ? (s->last_actual - s->first_actual) / 1e9 : 0.0;
+    VLOG("FG-V6 display feedback: accepted real/gen %llu/%llu, reported %llu/%llu, pending %llu/%llu, expired unknown %llu/%llu, failed %llu/%llu, span %.3f s; intervals 1/2/3/4+ refresh %llu/%llu/%llu/%llu, same refresh %llu, out of order %llu, unknown IDs %llu, duplicates %llu, zero time %llu",
+         (unsigned long long)s->accepted[0], (unsigned long long)s->accepted[1],
+         (unsigned long long)s->reported[0], (unsigned long long)s->reported[1],
+         (unsigned long long)s->pending[0], (unsigned long long)s->pending[1],
+         (unsigned long long)s->expired[0], (unsigned long long)s->expired[1],
+         (unsigned long long)s->failed[0], (unsigned long long)s->failed[1], span,
+         (unsigned long long)s->gaps[0], (unsigned long long)s->gaps[1], (unsigned long long)s->gaps[2], (unsigned long long)s->gaps[3],
+         (unsigned long long)s->same_refresh, (unsigned long long)s->old_order,
+         (unsigned long long)s->unknown, (unsigned long long)s->duplicate, (unsigned long long)s->zero_time);
+}
 static VkSurfaceTransformFlagBitsKHR g_pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;   // the swapchain's preTransform
 static VkImageView g_sview[MAXIMG];   // the swapchain images as colour attachments (pre-rotation, FSR, the overlay)
 static int g_sview_fsr;   // this swapchain made its views for FSR: a missing view then failed, and a new swapchain would not have it either
@@ -764,7 +787,8 @@ static void swap_destroy(int surface_too) {
         if (g_sview[i]) { vk.vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
     }
     g_nimg = 0;
-    if (g_swap) vk.vkDestroySwapchainKHR(V.dev, g_swap, NULL);
+    if (g_swap) { fg_ids_summary(1); vk.vkDestroySwapchainKHR(V.dev, g_swap, NULL); }
+    g_fg_ids_on = 0;
     g_swap = VK_NULL_HANDLE;
     if (surface_too && g_surf) { vk.vkDestroySurfaceKHR(V.inst, g_surf, NULL); g_surf = VK_NULL_HANDLE; }
 }
@@ -801,7 +825,7 @@ static int swap_create(void) {
     VkSwapchainKHR sw; r = vk.vkCreateSwapchainKHR(V.dev, &ci, NULL, &sw);
     if (old) {
         for (uint32_t i = 0; i < g_nimg; i++) { vk.vkDestroySemaphore(V.dev, g_sdone[i], NULL); if (g_sview[i]) vk.vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
-        g_nimg = 0; vk.vkDestroySwapchainKHR(V.dev, old, NULL); g_swap = VK_NULL_HANDLE;
+        g_nimg = 0; fg_ids_summary(1); vk.vkDestroySwapchainKHR(V.dev, old, NULL); g_swap = VK_NULL_HANDLE; g_fg_ids_on = 0;
     }
     if (r) { VRED("vkCreateSwapchainKHR %ux%u format %d: %d", ext.width, ext.height, pick.format, r); return 0; }
     g_swap = sw; g_swap_fmt = pick.format; g_ext = ext; g_pre = pre; g_sview_fsr = fsr_wanted();
@@ -819,6 +843,10 @@ static int swap_create(void) {
     if (V.display_timing && vk.vkGetRefreshCycleDurationGOOGLE) { VkRefreshCycleDurationGOOGLE rc; if (!vk.vkGetRefreshCycleDurationGOOGLE(V.dev, sw, &rc)) g_refresh_ns = rc.refreshDuration; }
     g_last_desired = 0; g_recreate = 0;
     g_panel = (vkpanel){0}; g_grid.last = 0;
+    vkfg_ids_reset(&g_fg_ids);
+    g_fg_ids_on = V.display_timing && vk.vkGetPastPresentationTimingGOOGLE && VKA_ENV("DM_VK_FG_PRESENT_IDS", 0);
+    g_fg_ids_log_ns = now_ns();
+    if (g_fg_ids_on) VLOG("FG-V6: unique display presentation IDs enabled for this swapchain");
     atomic_store_explicit(&g_panel_ns, 0, memory_order_relaxed);
     atomic_store_explicit(&g_panel_seed, 0, memory_order_relaxed);
     g_refresh_n = 0;
@@ -857,7 +885,14 @@ static void timing_poll(void) {
     if (!V.display_timing || !g_swap || !vk.vkGetPastPresentationTimingGOOGLE) return;
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
     if (vk.vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &n, pt) < 0) return;
-    for (uint32_t i = 0; i < n; i++) pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
+    for (uint32_t i = 0; i < n; i++) {
+        if (g_fg_ids_on) {
+            const vkfg_id_entry *e = vkfg_id_report(&g_fg_ids, pt[i].presentID, pt[i].actualPresentTime,
+                                                   g_panel.period ? g_panel.period : g_refresh_ns);
+            if (e && e->ticket) pres_note(e->ticket, pt[i].actualPresentTime / 1e9);
+        } else pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
+    }
+    fg_ids_summary(0);
     // PEANUTS: raw driver feedback, correlated by present ID with the request below and SurfaceFlinger frame history. Disabled outside diagnosis.
     if (VKA_ENV("DM_VK_PRESENT_TRACE", 0)) for (uint32_t i = 0; i < n; i++)
         VLOG("present trace shown id=%u desired=%llu actual=%llu earliest=%llu margin=%llu poll=%llu",
@@ -1136,7 +1171,8 @@ static int present_one(const pq_item *it) {
             if (want < now) want = now;
             g_last_desired = want; want -= g_refresh_ns / 2;
         } else g_last_desired = 0;
-        VkPresentTimeGOOGLE pt = {(uint32_t)it->ticket, want};
+        uint32_t pid = g_fg_ids_on ? vkfg_id_issue(&g_fg_ids, it->ticket, it->src != NULL, grid) : (uint32_t)it->ticket;
+        VkPresentTimeGOOGLE pt = {pid, want};
         VkPresentTimesInfoGOOGLE ptv = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, .swapchainCount = 1, .pTimes = &pt};
         VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = V.display_timing ? &ptv : NULL, .waitSemaphoreCount = 1, .pWaitSemaphores = &g_sdone[idx], .swapchainCount = 1, .pSwapchains = &g_swap, .pImageIndices = &idx};
         // PEANUTS: trace the original target as well as the API timestamp; a midpoint request and a missed GPU deadline are different failures.
@@ -1146,6 +1182,7 @@ static int present_one(const pq_item *it) {
                         (unsigned long long)g_panel.period, (unsigned long long)period, (unsigned long long)(th1 - th0),
                         (unsigned long long)atomic_load_explicit(&g_presentation_deadline, memory_order_relaxed));
         pr = vk.vkQueuePresentKHR(V.q, &pi);
+        if (g_fg_ids_on) vkfg_id_result(&g_fg_ids, pid, pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR);
         if (trace) VLOG("present trace return id=%u at=%llu result=%d", pt.presentID, (unsigned long long)now_ns(), pr);
     }
     vka_qhold_add(0, th1 - th0); vka_qhold_add(1, now_ns() - th1);
