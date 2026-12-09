@@ -296,6 +296,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     int aligned = vka_fg_fixed_grid(mult, target, period, rns, F.pacer.decoupled);
     F.pacer.recovery_nominal_s = aligned && VKA_ENV("DM_LSFG_ADAPT_RECOVERY", 1) ? (float)period : 0.0f;
     F.pacer.fixed_hold_grid = VKA_ENV("DM_LSFG_FIXED_GRID_HOLD", 1);
+    F.pacer.fractional_60 = VKA_ENV("DM_LSFG_ADAPTIVE_60", 0);
     uint64_t count = F.count;
     // PEANUTS(upstream-candidate): break FIFO/display_timing slowdown feedback loop in vka_fg_pace_step
     vka_fg_pace_out po = vka_fg_pace_step(&F.pacer, &F.count, &F.warm_streak, LSFG_MAX_GENERATIONS, mult, target, period, rns, mono_s(), F.prev_ng, acq_s, game_wait_s);
@@ -347,7 +348,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     for (size_t g = 0; g < ng; g++) gen[g] = F.out[g];
     F.prev_ng = ng;   // PEANUTS(upstream-candidate)
     double interval = po.interval;
-    if (ng) *hold = po.hold;
+    if (ng || po.fractional) *hold = po.hold;
     int st2 = ng ? 1 : 2;
     static int was_capped;
     if (atomic_exchange(&g_state, st2) != st2 || (st2 == 2 && capped != was_capped)) {
@@ -358,11 +359,31 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     }
     // FG-V1: log transitions only; no per-frame I/O unless the existing trace is requested.
     { static int previous = -1; int state = ng ? 1 : capped ? 2 : !warm ? 3 : 4;
-      if (VKA_ENV("DM_LSFG_RECOVERY_LOG", 0) && state != previous)
+      if (!po.fractional && VKA_ENV("DM_LSFG_RECOVERY_LOG", 0) && state != previous)
           VLOG("FG-V2: %s (warm streak %u, base interval %.1f ms, recovery remaining %.1f ms, hold %.1f ms, fixed grid %d, submit %d)",
                state == 1 ? "generating" : state == 2 ? "refresh capped" : state == 3 ? "warming or recovering" : "no generation planned or submit failed",
                F.warm_streak, interval * 1e3, F.pacer.stable_until > tnow ? (F.pacer.stable_until - tnow) * 1e3 : 0.0, po.hold * 1e3, po.fixed_grid, r);
       previous = state; }
+    // FG-V5: real-only frames are expected, not a recovery failure. Log window
+    // totals rather than a line on each selective generation transition.
+    { static double start; static unsigned real, generated, skips, unready;
+      static int last_mode;
+      if (po.fractional != last_mode) { start = 0; real = generated = skips = unready = 0; last_mode = po.fractional; }
+      if (po.fractional && VKA_ENV("DM_LSFG_ADAPTIVE_LOG", 0)) {
+          if (!start) start = tnow;
+          else {
+              real++; generated += (unsigned)ng; skips += (unsigned)po.backpressure_skip; unready += !warm;
+              double elapsed = tnow - start;
+              if (elapsed >= 2.0) {
+                  VLOG("FG-V5 adaptive: %.2f s, real %u (%.1f/s), generated %u (%.1f/s), planned output %.1f/s, base estimate %.1f fps, limit %zu, FIFO skips %u, unready %u, hold %.2f ms",
+                       elapsed, real, real / elapsed, generated, generated / elapsed, (real + generated) / elapsed,
+                       F.pacer.smoothed_interval > 0 ? 1.0 / F.pacer.smoothed_interval : 0.0,
+                       F.pacer.limit, skips, unready, po.hold * 1e3);
+                  start = tnow; real = generated = skips = unready = 0;
+              }
+          }
+      } else { start = 0; real = generated = skips = unready = 0; }
+    }
     was_capped = st2 == 2 && capped;
     vka_fps_fg(st2, (int)ng + 1);
     return (int)ng;
