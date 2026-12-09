@@ -128,6 +128,12 @@ static void fg_ids_summary(int force) {
          (unsigned long long)s->gaps[0], (unsigned long long)s->gaps[1], (unsigned long long)s->gaps[2], (unsigned long long)s->gaps[3],
          (unsigned long long)s->same_refresh, (unsigned long long)s->old_order,
          (unsigned long long)s->unknown, (unsigned long long)s->duplicate, (unsigned long long)s->zero_time);
+    if (s->window_count) {
+        VLOG("FG-V10 actual present gaps: samples %llu mean %.3f ms P95 %u ms P99 %u ms max %.3f ms (1ms bins, 100ms saturation)",
+             (unsigned long long)s->window_count, (double)s->window_sum_ns / s->window_count / 1e6,
+             vkfg_id_gap_percentile_ms(s,95), vkfg_id_gap_percentile_ms(s,99), s->window_max_ns / 1e6);
+        vkfg_id_gap_window_reset(s);
+    }
 }
 static VkSurfaceTransformFlagBitsKHR g_pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;   // the swapchain's preTransform
 static VkImageView g_sview[MAXIMG];   // the swapchain images as colour attachments (pre-rotation, FSR, the overlay)
