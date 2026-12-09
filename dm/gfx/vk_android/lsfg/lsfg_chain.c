@@ -436,8 +436,8 @@ void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count) {
 }
 
 // LsfgChain::DispatchGeneration: gamma at each level (delta at the finest three) for the generation's slot, then generate into its output
-void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, size_t gen) {
-    size_t slot = gen_slot(ngen, gen); int h = (int)(count % HIST);
+static void generate_slot(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t slot, size_t gen) {
+    int h = (int)(count % HIST);
     for (int i = 0; i < MIPS; i++) {
         __typeof__(c->gamma[0]) *g = &c->gamma[i];
         VkExtent2D e = g->t1[0]->ext; uint32_t gx = groups(e.width, 3), gy = groups(e.height, 3);
@@ -452,5 +452,12 @@ void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size
     }
     cbar(cb);
     run(cb, &c->gen_pass, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 4), groups(c->out_ext.height, 4));
+}
+void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, size_t gen) {
+    generate_slot(c, cb, count, gen_slot(ngen, gen), gen);
+}
+void lsfg_chain_generate_phase(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, unsigned slot) {
+    // Always output zero; phase and output index are independent.
+    generate_slot(c, cb, count, slot < LSFG_GENERATION_SLOTS ? slot : 0, 0);
 }
 #endif
