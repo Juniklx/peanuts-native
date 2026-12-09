@@ -179,6 +179,26 @@ static void cbar(VkCommandBuffer cb) {   // one compute pass's writes before the
     barrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 }
+// FG-V15: Generate samples only the two frame snapshots (already made
+// visible by shared()) and these three final motion images. All earlier
+// compute execution still completes before later compute execution. Only
+// the memory dependency is restricted; no ownership or layout change.
+static void generate_barrier(lsfg_chain *c, VkCommandBuffer cb, int scoped) {
+    if (!scoped) { cbar(cb); return; }
+    VkImage images[3] = {c->gamma[MIPS-1].out->img,
+        c->delta[DELTA_N-1].out1->img, c->delta[DELTA_N-1].out2->img};
+    VkImageMemoryBarrier mb[3];
+    for (unsigned i=0; i<3; i++) {
+        mb[i] = (VkImageMemoryBarrier){VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = images[i], .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+    }
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 3, mb);
+}
 static void run(VkCommandBuffer cb, const lpass *p, VkDescriptorSet s, uint32_t gx, uint32_t gy) {
     vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipe);
     vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 0, 1, &s, 0, NULL);
@@ -501,7 +521,14 @@ static void generate_slot(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, siz
         }
         lsfg_trace_level(c->trace, cb, paired ? LSFG_T_PAIRED : LSFG_T_DELTA, (unsigned)(MIPS-1-i));
     }
-    cbar(cb);
+    int scoped = VKA_ENV("DM_LSFG_GENERATE_BARRIER", 0) != 0;
+    generate_barrier(c, cb, scoped);
+    // A separate marker is optional: it can perturb scheduling and is not
+    // needed to compare the original inclusive Generate interval.
+    if (c->trace) {
+        c->trace->scoped_generations += scoped;
+        if (c->trace->split_generate) lsfg_trace_mark(c->trace, cb, LSFG_T_GENERATE_SYNC);
+    }
     run(cb, &c->gen_pass, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 4), groups(c->out_ext.height, 4));
     lsfg_trace_mark(c->trace, cb, LSFG_T_GENERATE);
     if (c->trace) c->trace->reused_seeds += reused;
