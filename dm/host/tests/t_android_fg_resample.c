@@ -54,5 +54,10 @@ int main(void) {
         assert(outputs>=595 && outputs<=605);
         assert(outputs==inputs+generated && generated<=inputs);
     }
+    assert(vkfg_rs_motion_count((vkfg_rs_plan){0}, 2)==2);
+    assert(vkfg_rs_motion_count((vkfg_rs_plan){.n=1,.slot={VKFG_RS_CURRENT}}, 2)==0);
+    assert(vkfg_rs_motion_count((vkfg_rs_plan){.n=2,.slot={VKFG_RS_PREVIOUS,VKFG_RS_CURRENT}}, 0)==0);
+    assert(vkfg_rs_motion_count((vkfg_rs_plan){.n=2,.slot={0,VKFG_RS_CURRENT}}, 0)==1);
+    assert(vkfg_rs_motion_count((vkfg_rs_plan){.n=2,.slot={3,5}}, 0)==2);
     puts("t_android_fg_resample: ok");return 0;
 }
