@@ -130,10 +130,11 @@ static void fgq_collect(fg_gpu_sample *s) {
         VLOG("FG-V12 GPU sample unavailable: result %d marks %u", r, t->n);
         return;
     }
-    double ms[LSFG_T_KINDS] = {0}, total = 0;
+    double ms[LSFG_T_KINDS] = {0}, levels[7] = {0}, total = 0;
     for (uint32_t i = 1; i < t->n; i++) {
         double d = lsfg_tick_delta(ticks[i-1], ticks[i], fgq.bits) * (double)V.props.limits.timestampPeriod / 1e6;
         ms[t->kind[i]] += d; total += d;
+        if (t->level[i] < 7) levels[t->level[i]] += d;
     }
     VLOG("FG-V12 GPU: frame %llu flow %d paired %d motion %u marks %u total %.3f ms; copy %.3f mip %.3f alpha %.3f beta %.3f gamma %.3f delta %.3f gamma+delta %.3f generate %.3f endpoint %.3f tail %.3f ms",
          (unsigned long long)s->frame, s->flow, s->paired, s->motion, t->n, total,
@@ -143,6 +144,9 @@ static void fgq_collect(fg_gpu_sample *s) {
          (unsigned long long)s->frame, s->flow, s->motion,
          s->copy_kind == 2 ? "own-format-copy" : s->copy_kind == 1 ? "same-format-copy" : "blit",
          s->source_format, ms[LSFG_T_INPUT_SYNC], ms[LSFG_T_COPY]);
+    VLOG("FG-V14 levels GPU: frame %llu flow %d motion %u reused seeds %u; fine-to-coarse L0 %.3f L1 %.3f L2 %.3f L3 %.3f L4 %.3f L5 %.3f L6 %.3f ms",
+         (unsigned long long)s->frame, s->flow, s->motion, t->reused_seeds,
+         levels[0], levels[1], levels[2], levels[3], levels[4], levels[5], levels[6]);
 }
 static lsfg_gpu_trace *fgq_begin(unsigned k, VkCommandBuffer cb, uint64_t frame, int flow) {
     int every = VKA_ENV("DM_LSFG_GPU_PROFILE", 0);
