@@ -357,7 +357,6 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}}};
         vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
     }
-    if (warm) lsfg_chain_shared(F.chain, cb, count);
     // Correct the generated sample toward a 60fps source-time grid. Real
     // frames retain their original content; this cannot by itself eliminate
     // all motion judder. Reanchor after failed presents, hitches or mode changes.
@@ -386,6 +385,19 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         if (before > after) F.rs_v10_saved += before - after;
     }
     if (rs_on && !plan.n) F.rs_v10_blocks[rs_block ? rs_block : 5]++;
+    unsigned motion = vkfg_rs_motion_count(plan, (unsigned)ng);
+    int skip_beta = VKA_ENV("DM_LSFG_SKIP_UNUSED_BETA", 0) && !motion;
+    if (warm) lsfg_chain_shared(F.chain, cb, count, !skip_beta);
+    if (warm && VKA_ENV("DM_LSFG_OPT_LOG", 0)) {
+        static uint64_t inputs, skipped, generations, paired_generations;
+        inputs++; skipped += !!skip_beta; generations += motion;
+        if (VKA_ENV("DM_LSFG_PAIR_BARRIERS", 0)) paired_generations += motion;
+        if (inputs == 1 || inputs % 120 == 0)
+            VLOG("FG-V11 work: warm inputs %llu, beta skipped %llu, planned motion outputs %llu, paired outputs %llu, estimated avoided compute barriers %llu",
+                 (unsigned long long)inputs, (unsigned long long)skipped,
+                 (unsigned long long)generations, (unsigned long long)paired_generations,
+                 (unsigned long long)(15 * paired_generations + 5 * skipped));
+    }
     unsigned rs_generated = 0, rs_copied = 0, rs_native = 0;
     if (plan.n) {
         ng = plan.n - 1;  // extra presents, not number of interpolated samples
