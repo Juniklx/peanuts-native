@@ -1286,6 +1286,7 @@ void mtl_present_progress(uint64_t *queued, uint64_t *done) { pthread_mutex_lock
 int mtl_has_window(void) { return g_surf != VK_NULL_HANDLE; }
 int mtl_display_hz(void) { return !g_surf ? 0 : g_refresh_ns ? (int)(1e9 / g_refresh_ns + 0.5) : 60; }
 uint64_t vka_refresh_ns(void) { return g_refresh_ns; }   // the panel's refresh period (display timing; 0 = not known). Present thread
+uint64_t vka_fg_measured_refresh_ns(void) { return g_panel.period; }   // FG-V7: same measured period as the present grid; present thread only
 int mtl_fps_target(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_FPS"); v = e && (atoi(e) == 30 || atoi(e) == 60) ? atoi(e) : 60; } return v; }
 uint64_t mtl_drawable_ns_take(void) { uint64_t v = g_drawable_ns; g_drawable_ns = 0; return v; }
 void mtl_xv_window_tex(uint64_t serial) { (void)serial; }

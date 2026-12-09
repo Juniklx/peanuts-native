@@ -127,6 +127,15 @@ int main(void) {
     assert(e && e->ticket == 7 && !e->generated);
     submitted = presented = unlocked = 0; test_ticket = 8; present_error = -1; exercise();
     assert(g_fg_ids.failed[0] == 1 && g_fg_ids.accepted[0] == 1);
+    // FG-V7: on a 120Hz phone, 60FPS output holds two physical refreshes.
+    g_refresh_ns = 8325700;
+    reset(); g_fg_on = g_fg_ids_on = 1; test_hold = 2.0 * g_refresh_ns / 1e9;
+    test_ticket = 0; exercise(); uint64_t phone_first = g_grid.last;
+    submitted = presented = unlocked = 0; test_ticket = 7; exercise();
+    assert(g_grid.last == phone_first + 2 * g_panel.period);
+    submitted = presented = unlocked = 0; test_ticket = 8; exercise();
+    assert(g_grid.last == phone_first + 4 * g_panel.period);
+    assert(g_fg_ids.accepted[0] == 2 && g_fg_ids.accepted[1] == 1);
     g_refresh_ns = 8437500;
     reset(); submit_error = -1; exercise();
     assert(submitted == 1 && !presented && unlocked == 1 && !g_grid_presents);

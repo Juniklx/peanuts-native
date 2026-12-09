@@ -379,16 +379,17 @@ int main(void) {
         else CHECK(o.hold > 0.019, "FG-V2 fallback preserved mode=%d hold=%f", mode, o.hold);
     }
 
-    // FG-V5: ideal steady input, fixed 60 Hz output, fractional missing slots.
+    // FG-V7: ideal steady input on either panel, fixed 60 FPS output.
+    for (unsigned slots = 1; slots <= 2; slots++)
     for (int fps = 30; fps <= 60; fps += 5) {
         lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
         p.fractional_60 = 1; p.min_base = 30.0f;
         double t = 10.0, dt = 1.0 / fps;
-        uint64_t rns = 16666667;
+        uint64_t rns = slots == 1 ? 16666667 : 8333333;
         size_t prev = 0, generated = 0;
         for (int i = 0; i < fps * 15; i++, t += dt) {
             vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, prev, 0, dt);
-            CHECK(o.fractional && o.ng <= 1 && fabs(o.hold - rns / 1e9) < 1e-8, "fractional mode output at %d", fps);
+            CHECK(o.fractional && o.fractional_slots == slots && o.ng <= 1 && fabs(o.hold - slots * rns / 1e9) < 1e-8, "fractional mode output at %d, slots %u", fps, slots);
             prev = o.ng;
             if (i >= fps * 5) generated += o.ng;
         }
@@ -409,8 +410,38 @@ int main(void) {
     CHECK(!vka_fg_fractional_eligible(0, 60, P60, 16666667) &&
           !vka_fg_fractional_eligible(1, 0, P60, 16666667) &&
           !vka_fg_fractional_eligible(1, 60, P30, 16666667) &&
-          !vka_fg_fractional_eligible(1, 60, P60, 8333333),
-          "fractional guard leaves fixed mode, 30fps cap and 120Hz unchanged");
+          !vka_fg_fractional_eligible(1, 60, P60, 11111111) &&
+          !vka_fg_fractional_eligible(1, 60, P60, 0) &&
+          !vka_fg_fractional_eligible(1, 120, P60, 8333333) &&
+          vka_fg_fractional_slots(1, 60, P60, 8333333) == 2 &&
+          vka_fg_fractional_slots(1, 60, P60, 8341667) == 2 &&
+          vka_fg_fractional_slots(1, 60, P60, 8470000) == 2 &&
+          vka_fg_fractional_slots(1, 60, P60, 16683333) == 1,
+          "fractional eligibility: 60/120 incl off nominal, not 90/unknown/fixed/30cap/target120");
+
+    // FG-V7: mode change clears fractional debt and starts warm-up, not
+    // chain input numbering. Ordinary 4-8ms acquisition on 120Hz must not
+    // trigger the 60FPS output's half-period congestion guard.
+    {
+        lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
+        p.fractional_60 = p.fractional_guard = 1;
+        double t = 10.0;
+        for (int i = 0; i < 240; i++, t += 1.0 / 45)
+            vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, 16666667, t, 0, 0, 0.004);
+        p.output_credit = 0.9f; p.fractional_cooldown = 3;
+        uint64_t old_count = cnt;
+        vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, 8333333, t, 0, 0, 0.004);
+        CHECK(o.fractional_slots == 2 && !o.ng && !p.fractional_cooldown && p.output_credit == 0 && cnt == old_count + 1, "60 to 120 transition");
+        t += 1.0 / 45;
+        o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, 8333333, t, 0, 0.006, 0);
+        CHECK(!o.throttled, "120 Hz guard uses output period");
+        t += 1.0 / 45;
+        o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, 8333333, t, 0, 0.010, 0);
+        CHECK(o.throttled && !o.ng, "120 Hz actual FIFO congestion");
+        t += 1.0 / 45;
+        o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, 11111111, t, 0, 0, 0.004);
+        CHECK(!o.fractional && !p.fractional_slots && !p.fractional_target_hz, "unsupported panel exits adaptive");
+    }
 
     // FG-V6: two successive stalls arm the guard; real-only frames continue
     // and three clear inputs exhaust it without retaining output credit.

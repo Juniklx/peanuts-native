@@ -298,11 +298,26 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     F.pacer.fixed_hold_grid = VKA_ENV("DM_LSFG_FIXED_GRID_HOLD", 1);
     F.pacer.fractional_60 = VKA_ENV("DM_LSFG_ADAPTIVE_60", 0);
     F.pacer.fractional_guard = VKA_ENV("DM_LSFG_ADAPTIVE_GUARD", 0);
+    // Prefer the measured phase's period in adaptive mode. Fixed and legacy
+    // modes retain the original driver-reported refresh period.
+    if (rns && F.pacer.fractional_60 && target == 60) {
+        uint64_t measured = vka_fg_measured_refresh_ns();
+        if (measured && fabs((double)measured - (double)rns) <= 0.02 * (double)rns) rns = measured;
+    }
     uint64_t count = F.count;
     // PEANUTS(upstream-candidate): break FIFO/display_timing slowdown feedback loop in vka_fg_pace_step
     vka_fg_pace_out po = vka_fg_pace_step(&F.pacer, &F.count, &F.warm_streak, LSFG_MAX_GENERATIONS, mult, target, period, rns, mono_s(), F.prev_ng, acq_s, game_wait_s);
     int warm = po.warm, capped = po.capped;
     size_t ng = po.ng;
+    { static int last = -1;
+      int state = !F.pacer.fractional_60 ? 0 : po.fractional ? (int)po.fractional_slots : -2;
+      if (state != last && VKA_ENV("DM_LSFG_ADAPTIVE_LOG", 0)) {
+          VLOG("FG-V7 adaptive mode: %s, panel %.2f Hz, requested target %d, nominal input %.2f ms, slots %u, output hold %.2f ms",
+               state == 0 ? "disabled" : state == -2 ? "ineligible, legacy pacing" : "active",
+               rns ? 1e9 / (double)rns : 0.0, target, period * 1e3, po.fractional_slots, po.hold * 1e3);
+          last = state;
+      }
+    }
     { static int was_thr, nthr;
       if (po.throttled && (!was_thr || nthr < 4) && nthr < 16) {
           nthr++;
@@ -368,18 +383,18 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     // FG-V5: real-only frames are expected, not a recovery failure. Log window
     // totals rather than a line on each selective generation transition.
     { static double start; static unsigned real, generated, skips, cooldown_skips, unready;
-      static int last_mode;
-      if (po.fractional != last_mode) { start = 0; real = generated = skips = cooldown_skips = unready = 0; last_mode = po.fractional; }
+      static unsigned last_slots;
+      if (po.fractional_slots != last_slots) { start = 0; real = generated = skips = cooldown_skips = unready = 0; last_slots = po.fractional_slots; }
       if (po.fractional && VKA_ENV("DM_LSFG_ADAPTIVE_LOG", 0)) {
           if (!start) start = tnow;
           else {
               real++; generated += (unsigned)ng; skips += (unsigned)po.backpressure_skip; cooldown_skips += (unsigned)po.cooldown_skip; unready += !warm;
               double elapsed = tnow - start;
               if (elapsed >= 2.0) {
-                  VLOG("FG-V6 adaptive: %.2f s, real %u (%.1f/s), generated %u (%.1f/s), planned output %.1f/s, base estimate %.1f fps, limit %zu, FIFO skips %u, cooldown skips %u, unready %u, hold %.2f ms",
+                  VLOG("FG-V7 adaptive: %.2f s, real %u (%.1f/s), generated %u (%.1f/s), planned output %.1f/s, base estimate %.1f fps, limit %zu, FIFO skips %u, cooldown skips %u, unready %u, hold %.2f ms, panel %.2f Hz, slots %u",
                        elapsed, real, real / elapsed, generated, generated / elapsed, (real + generated) / elapsed,
                        F.pacer.smoothed_interval > 0 ? 1.0 / F.pacer.smoothed_interval : 0.0,
-                       F.pacer.limit, skips, cooldown_skips, unready, po.hold * 1e3);
+                       F.pacer.limit, skips, cooldown_skips, unready, po.hold * 1e3, rns ? 1e9 / (double)rns : 0.0, po.fractional_slots);
                   start = tnow; real = generated = skips = cooldown_skips = unready = 0;
               }
           }

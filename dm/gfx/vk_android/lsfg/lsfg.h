@@ -35,6 +35,7 @@ typedef struct {
     int fractional_60;   // FG-V5: caller opt-in; independent of fixed 2x
     int fractional_guard;  // FG-V6: optional short cooldown after repeated FIFO stalls
     unsigned fractional_stall_streak, fractional_cooldown;
+    unsigned fractional_slots;   // FG-V7: reset debt when the output/refresh ratio changes
     float fractional_target_hz;   // FG-V5: effective measured output target, zero outside mode
     int fixed_hold_grid;   // FG-V2: opt-in fixed 2x near nominal display cadence
     float fixed_recovery_s;   // FG-V1: opt-in shorter recovery for fixed 2x; zero retains the original duration

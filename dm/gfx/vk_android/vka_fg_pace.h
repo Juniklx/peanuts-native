@@ -19,14 +19,24 @@ typedef struct {
     double hold;
     int fixed_grid;
     int fractional, backpressure_skip, cooldown_skip;
+    unsigned fractional_slots;
 } vka_fg_pace_out;
 
-// FG-V5 is deliberately restricted to a 60 Hz-class panel, target 60 and a
-// nominal real-frame interval of one refresh (not a game capped at 30).
-static inline int vka_fg_fractional_eligible(int enabled, int target, double period, uint64_t rns) {
+// FG-V7: output cadence is distinct from physical refresh. Support target 60
+// on 60/120 Hz-class panels (one/two refreshes per output), with an input
+// cap capable of 60 fps. Nonintegral ratios such as 90 Hz keep legacy pacing.
+static inline unsigned vka_fg_fractional_slots(int enabled, int target, double period, uint64_t rns) {
+    if (!enabled || target != 60 || !rns || !(period > 0)) return 0;
     double r = (double)rns / 1e9;
-    return enabled && target == 60 && rns && fabs(r * 60.0 - 1.0) <= 0.02 &&
-           period > 0 && period <= 1.05 * r;
+    for (unsigned slots = 1; slots <= 2; slots++) {
+        double output = slots * r;
+        if (fabs(output * 60.0 - 1.0) <= 0.02 && period <= 1.05 * output)
+            return slots;
+    }
+    return 0;
+}
+static inline int vka_fg_fractional_eligible(int enabled, int target, double period, uint64_t rns) {
+    return vka_fg_fractional_slots(enabled, target, period, rns) != 0;
 }
 
 // FG-V2: only the fixed x2, two-refresh nominal cadence is eligible. In particular,
@@ -40,8 +50,9 @@ static inline vka_fg_pace_out vka_fg_pace_step(lsfg_pacer *pacer, uint64_t *coun
                                                size_t capacity, int mult, int target, double period, uint64_t rns,
                                                double now, size_t prev_ng, double acq_s, double game_wait_s) {
     vka_fg_pace_out o = {0};
-    o.fractional = vka_fg_fractional_eligible(pacer->fractional_60, target, period, rns);
-    if ((pacer->fractional_target_hz > 0) != o.fractional) {
+    o.fractional_slots = vka_fg_fractional_slots(pacer->fractional_60, target, period, rns);
+    o.fractional = o.fractional_slots != 0;
+    if (pacer->fractional_slots != o.fractional_slots) {
         // Drop mode-specific debt, probes and smoothing, but retain the caller's
         // settings and chain input index. Rewarm before using history again.
         int decoupled = pacer->decoupled, enabled = pacer->fractional_60, grid = pacer->fixed_hold_grid, guard = pacer->fractional_guard;
@@ -51,8 +62,12 @@ static inline vka_fg_pace_out vka_fg_pace_step(lsfg_pacer *pacer, uint64_t *coun
         pacer->min_base = floor; pacer->fixed_recovery_s = recovery; pacer->recovery_nominal_s = nominal;
         *warm_streak = 0; prev_ng = 0;
     }
-    pacer->fractional_target_hz = o.fractional ? (float)fmin(60.0, 1e9 / (double)rns) : 0.0f;
-    double acq_thresh = rns ? 0.5 * ((double)rns / 1e9) : 0.004;
+    pacer->fractional_slots = o.fractional_slots;
+    double output_period = o.fractional ? (double)rns * o.fractional_slots / 1e9 : 0.0;
+    pacer->fractional_target_hz = o.fractional ? (float)fmin(60.0, 1.0 / output_period) : 0.0f;
+    // A 120 Hz panel has twice the physical refresh rate, not twice the
+    // target output rate. Keep the FIFO guard's threshold in output time.
+    double acq_thresh = o.fractional ? 0.5 * output_period : rns ? 0.5 * ((double)rns / 1e9) : 0.004;
     o.throttled = (prev_ng > 0 || o.fractional) && acq_s >= acq_thresh && game_wait_s < 0.002;
     double raw_iv = pacer->last_frame > 0 ? now - pacer->last_frame : 0.0;
     double deblocked = raw_iv > acq_s ? raw_iv - acq_s : 0.0;
@@ -119,8 +134,8 @@ static inline vka_fg_pace_out vka_fg_pace_step(lsfg_pacer *pacer, uint64_t *coun
         o.hold = (double)rns / 1e9;
         o.fixed_grid = 1;
     }
-    // One measured refresh for every output, including real-only inputs.
-    // The present thread uses this hold even when there is no generated image.
-    if (o.fractional) o.hold = (double)rns / 1e9;
+    // One OUTPUT period for every real or generated image, including
+    // real-only inputs: one refresh at 60 Hz or two at 120 Hz.
+    if (o.fractional) o.hold = output_period;
     return o;
 }
