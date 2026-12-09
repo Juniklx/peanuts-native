@@ -65,12 +65,13 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
 }
 #else
 enum { NFG = 3 };
+typedef struct { lsfg_gpu_trace t; uint64_t frame; unsigned motion; int flow, paired, pending; } fg_gpu_sample;
 static struct {
     int state;                         // 0 not tried, 1 ready (modules loaded), -1 unavailable
     lsfg_modules mods;
     lsfg_chain *chain; VkExtent2D ext; int flow;
     vka_img *out[LSFG_MAX_GENERATIONS]; VkImageView out_view[LSFG_MAX_GENERATIONS];
-    VkCommandPool pool; struct { VkCommandBuffer cb; VkFence fence; vka_img *held; } fr[NFG]; unsigned fi;
+    VkCommandPool pool; struct { VkCommandBuffer cb; VkFence fence; vka_img *held; fg_gpu_sample sample; } fr[NFG]; unsigned fi;
     lsfg_pacer pacer; uint64_t count; uint32_t warm_streak; size_t prev_ng;   // PEANUTS(upstream-candidate): prev_ng
     vkfg_phase phase;
     vkfg_rs resample;
@@ -81,6 +82,73 @@ static struct {
     double phase_mid_error, phase_selected_error;
     double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
 } F;
+
+// Dedicated query pool, present-thread only. Three disjoint ranges follow
+// the existing command-buffer/fence ring; no additional GPU waits.
+static struct {
+    int state;
+    unsigned bits;
+    VkQueryPool pool;
+    PFN_vkCmdWriteTimestamp write;
+    PFN_vkCmdResetQueryPool reset;
+    PFN_vkGetQueryPoolResults get;
+    uint64_t serial;
+} fgq;
+static int fgq_init(void) {
+    if (fgq.state) return fgq.state > 0;
+    fgq.state = -1;
+    uint32_t n = 0;
+    vk.vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &n, NULL);
+    if (!n || V.qf >= n || !(V.props.limits.timestampPeriod > 0)) goto unsupported;
+    VkQueueFamilyProperties *p = calloc(n, sizeof *p);
+    if (!p) goto unsupported;
+    vk.vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &n, p);
+    if (V.qf < n) fgq.bits = p[V.qf].timestampValidBits;
+    free(p);
+    if (!fgq.bits || fgq.bits > 64) goto unsupported;
+    fgq.write = (PFN_vkCmdWriteTimestamp)vk.vkGetDeviceProcAddr(V.dev, "vkCmdWriteTimestamp");
+    fgq.reset = (PFN_vkCmdResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCmdResetQueryPool");
+    fgq.get = (PFN_vkGetQueryPoolResults)vk.vkGetDeviceProcAddr(V.dev, "vkGetQueryPoolResults");
+    PFN_vkCreateQueryPool create = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
+    VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = NFG * LSFG_T_MAX};
+    if (!fgq.write || !fgq.reset || !fgq.get || !create || create(V.dev, &ci, NULL, &fgq.pool)) goto unsupported;
+    fgq.state = 1;
+    VLOG("FG-V12 GPU profiler: timestamp bits %u, period %.6f ns", fgq.bits, (double)V.props.limits.timestampPeriod);
+    return 1;
+unsupported:
+    VLOG("FG-V12 GPU profiler: timestamp queries unavailable; rendering unchanged");
+    return 0;
+}
+static void fgq_collect(fg_gpu_sample *s) {
+    if (!s->pending) return;
+    s->pending = 0;
+    uint64_t ticks[LSFG_T_MAX];
+    lsfg_gpu_trace *t = &s->t;
+    VkResult r = fgq.get(V.dev, t->pool, t->base, t->n, sizeof ticks, ticks, sizeof ticks[0], VK_QUERY_RESULT_64_BIT);
+    if (r != VK_SUCCESS || t->n < 2 || t->kind[t->n-1] != LSFG_T_END) {
+        VLOG("FG-V12 GPU sample unavailable: result %d marks %u", r, t->n);
+        return;
+    }
+    double ms[LSFG_T_KINDS] = {0}, total = 0;
+    for (uint32_t i = 1; i < t->n; i++) {
+        double d = lsfg_tick_delta(ticks[i-1], ticks[i], fgq.bits) * (double)V.props.limits.timestampPeriod / 1e6;
+        ms[t->kind[i]] += d; total += d;
+    }
+    VLOG("FG-V12 GPU: frame %llu flow %d paired %d motion %u marks %u total %.3f ms; copy %.3f mip %.3f alpha %.3f beta %.3f gamma %.3f delta %.3f gamma+delta %.3f generate %.3f endpoint %.3f tail %.3f ms",
+         (unsigned long long)s->frame, s->flow, s->paired, s->motion, t->n, total,
+         ms[LSFG_T_COPY], ms[LSFG_T_MIP], ms[LSFG_T_ALPHA], ms[LSFG_T_BETA],
+         ms[LSFG_T_GAMMA], ms[LSFG_T_DELTA], ms[LSFG_T_PAIRED], ms[LSFG_T_GENERATE], ms[LSFG_T_ENDPOINT], ms[LSFG_T_END]);
+}
+static lsfg_gpu_trace *fgq_begin(unsigned k, VkCommandBuffer cb, uint64_t frame, int flow) {
+    int every = VKA_ENV("DM_LSFG_GPU_PROFILE", 0);
+    if (every <= 0 || (++fgq.serial - 1) % (unsigned)every || !fgq_init()) return NULL;
+    fg_gpu_sample *s = &F.fr[k].sample;
+    *s = (fg_gpu_sample){.frame=frame, .flow=flow, .paired=VKA_ENV("DM_LSFG_PAIR_BARRIERS", 0)!=0};
+    s->t.pool = fgq.pool; s->t.write = fgq.write; s->t.base = k * LSFG_T_MAX;
+    fgq.reset(cb, fgq.pool, s->t.base, LSFG_T_MAX);
+    lsfg_trace_mark(&s->t, cb, LSFG_T_START);
+    return &s->t;
+}
 
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static void unavailable(const char *why, const char *a) { F.state = -1; reason(why, a); atomic_store(&g_state, -1); VRED("frame generation unavailable: %s", g_reason); }
@@ -343,12 +411,16 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
         vk.vkAllocateCommandBuffers(V.dev, &ai, &F.fr[k].cb); vk.vkCreateFence(V.dev, &fi, NULL, &F.fr[k].fence);
     }
-    vk.vkWaitForFences(V.dev, 1, &F.fr[k].fence, VK_TRUE, UINT64_MAX);
+    VkResult fg_wait = vk.vkWaitForFences(V.dev, 1, &F.fr[k].fence, VK_TRUE, UINT64_MAX);
+    if (fg_wait == VK_SUCCESS) fgq_collect(&F.fr[k].sample);
+    else F.fr[k].sample.pending = 0;
     if (F.fr[k].held) { vka_tex_drop(F.fr[k].held); F.fr[k].held = NULL; }
     vk.vkResetFences(V.dev, 1, &F.fr[k].fence);
     VkCommandBuffer cb = F.fr[k].cb; vk.vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(cb, &bi);
+    lsfg_gpu_trace *trace = warm && fg_wait == VK_SUCCESS ? fgq_begin(k, cb, count, flow) : NULL;
+    lsfg_chain_set_trace(F.chain, trace);
     vka_barrier(cb);   // the replay's writes to the window texture, and the presents still reading the outputs (earlier submissions)
     if (wv) {   // the same rectangle as the blit (1:1, no flip), without the read in the image's format
         VkImageCopy c = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)cw, (uint32_t)ch, 1}};
@@ -357,6 +429,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}}};
         vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
     }
+    lsfg_trace_mark(trace, cb, LSFG_T_COPY);
     // Correct the generated sample toward a 60fps source-time grid. Real
     // frames retain their original content; this cannot by itself eliminate
     // all motion judder. Reanchor after failed presents, hitches or mode changes.
@@ -386,6 +459,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     }
     if (rs_on && !plan.n) F.rs_v10_blocks[rs_block ? rs_block : 5]++;
     unsigned motion = vkfg_rs_motion_count(plan, (unsigned)ng);
+    if (trace) F.fr[k].sample.motion = motion;
     int skip_beta = VKA_ENV("DM_LSFG_SKIP_UNUSED_BETA", 0) && !motion;
     if (warm) lsfg_chain_shared(F.chain, cb, count, !skip_beta);
     if (warm && VKA_ENV("DM_LSFG_OPT_LOG", 0)) {
@@ -411,6 +485,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
                 vk.vkCmdCopyImage(cb, lsfg_chain_input(F.chain, count - (slot==VKFG_RS_PREVIOUS)),
                     VK_IMAGE_LAYOUT_GENERAL,F.out[i]->img,VK_IMAGE_LAYOUT_GENERAL,1,&c);
                 rs_copied++;
+                lsfg_trace_mark(trace, cb, LSFG_T_ENDPOINT);
             } else {
                 lsfg_chain_generate_phase_to(F.chain,cb,count,slot,i);
                 rs_generated++;
@@ -420,6 +495,8 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     } else if (phase_on && ng == 1) lsfg_chain_generate_phase(F.chain, cb, count, ph.slot);
     else for (size_t g = 0; g < ng; g++) lsfg_chain_generate(F.chain, cb, count, ng, g);
     vka_barrier(cb);   // the outputs for the presents after this
+    lsfg_trace_mark(trace, cb, LSFG_T_END);
+    lsfg_chain_set_trace(F.chain, NULL);
     vk.vkEndCommandBuffer(cb);
     VkPipelineStageFlags st = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkTimelineSemaphoreSubmitInfo ti = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .waitSemaphoreValueCount = 1, .pWaitSemaphoreValues = &fence};
@@ -427,6 +504,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
                        .commandBufferCount = 1, .pCommandBuffers = &cb};
     pthread_mutex_lock(&V.qmu); VkResult r = vk.vkQueueSubmit(V.q, 1, &si, F.fr[k].fence); pthread_mutex_unlock(&V.qmu);
     F.fr[k].held = im;   // the window texture stays alive until this submission is done
+    F.fr[k].sample.pending = trace && !r;
     if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("frame generation submission %d", r); ng = 0; *replacement = NULL; vkfg_phase_reset(&F.phase); vkfg_rs_reset(&F.resample); }
     if (rs_on && VKA_ENV("DM_LSFG_RESAMPLE_LOG", 0)) {
         if (!r && plan.n) {
