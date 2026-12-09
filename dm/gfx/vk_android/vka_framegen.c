@@ -139,7 +139,7 @@ static void fgq_collect(fg_gpu_sample *s) {
     VLOG("FG-V12 GPU: frame %llu flow %d paired %d motion %u marks %u total %.3f ms; copy %.3f mip %.3f alpha %.3f beta %.3f gamma %.3f delta %.3f gamma+delta %.3f generate %.3f endpoint %.3f tail %.3f ms",
          (unsigned long long)s->frame, s->flow, s->paired, s->motion, t->n, total,
          ms[LSFG_T_INPUT_SYNC] + ms[LSFG_T_COPY], ms[LSFG_T_MIP], ms[LSFG_T_ALPHA], ms[LSFG_T_BETA],
-         ms[LSFG_T_GAMMA], ms[LSFG_T_DELTA], ms[LSFG_T_PAIRED], ms[LSFG_T_GENERATE], ms[LSFG_T_ENDPOINT], ms[LSFG_T_END]);
+         ms[LSFG_T_GAMMA], ms[LSFG_T_DELTA], ms[LSFG_T_PAIRED], ms[LSFG_T_GENERATE_SYNC] + ms[LSFG_T_GENERATE], ms[LSFG_T_ENDPOINT], ms[LSFG_T_END]);
     VLOG("FG-V13 input GPU: frame %llu flow %d motion %u path %s source VkFormat %d sync %.3f transfer %.3f ms",
          (unsigned long long)s->frame, s->flow, s->motion,
          s->copy_kind == 2 ? "own-format-copy" : s->copy_kind == 1 ? "same-format-copy" : "blit",
@@ -147,6 +147,9 @@ static void fgq_collect(fg_gpu_sample *s) {
     VLOG("FG-V14 levels GPU: frame %llu flow %d motion %u reused seeds %u; fine-to-coarse L0 %.3f L1 %.3f L2 %.3f L3 %.3f L4 %.3f L5 %.3f L6 %.3f ms",
          (unsigned long long)s->frame, s->flow, s->motion, t->reused_seeds,
          levels[0], levels[1], levels[2], levels[3], levels[4], levels[5], levels[6]);
+    VLOG("FG-V15 generate GPU: frame %llu flow %d motion %u scoped %u split %u sync %.3f dispatch %.3f inclusive %.3f ms",
+         (unsigned long long)s->frame, s->flow, s->motion, t->scoped_generations, t->split_generate,
+         ms[LSFG_T_GENERATE_SYNC], ms[LSFG_T_GENERATE], ms[LSFG_T_GENERATE_SYNC] + ms[LSFG_T_GENERATE]);
 }
 static lsfg_gpu_trace *fgq_begin(unsigned k, VkCommandBuffer cb, uint64_t frame, int flow) {
     int every = VKA_ENV("DM_LSFG_GPU_PROFILE", 0);
@@ -154,6 +157,7 @@ static lsfg_gpu_trace *fgq_begin(unsigned k, VkCommandBuffer cb, uint64_t frame,
     fg_gpu_sample *s = &F.fr[k].sample;
     *s = (fg_gpu_sample){.frame=frame, .flow=flow, .paired=VKA_ENV("DM_LSFG_PAIR_BARRIERS", 0)!=0};
     s->t.pool = fgq.pool; s->t.write = fgq.write; s->t.base = k * LSFG_T_MAX;
+    s->t.split_generate = VKA_ENV("DM_LSFG_GENERATE_SPLIT_PROFILE", 0) != 0;
     fgq.reset(cb, fgq.pool, s->t.base, LSFG_T_MAX);
     lsfg_trace_mark(&s->t, cb, LSFG_T_START);
     return &s->t;
