@@ -11,6 +11,8 @@ int main(void) {
     // Start, input sync, copy, mip/alpha/beta, up to three full unpaired generations
     // (7 gamma + 3 delta + 1 generate each), final marker.
     assert(6+3*11+1<=LSFG_T_MAX);
+    // V15 adds at most one timestamp per generation (3 total).
+    assert(6+3*12+1<=LSFG_T_MAX);
     puts("t_android_lsfg_gpu_trace: ok");
     return 0;
 }
