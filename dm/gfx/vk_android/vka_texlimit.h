@@ -141,6 +141,11 @@ static inline int vktl_prune_due(uint64_t total, uint64_t limit, uint64_t target
 // Whether the eviction loop stops before candidate k: the frame's budget (0: none) spent, counting this prune's time; the clock is read every 8 evictions, and the first
 // is always made so that a prune moves on even with a budget smaller than one eviction
 static inline int vktl_budget_spent(uint64_t budget_ns, int k, uint64_t spent_ns) { return budget_ns && k && !(k & 7) && spent_ns >= budget_ns; }
+// FG-V3: check after each actual eviction, not every eighth candidate. Always allow
+// one actual eviction for progress, even when candidate scan/sort already spent the budget.
+static inline int vktl_prune_slice_spent(uint64_t budget_ns, int evicted, uint64_t spent_ns) {
+    return budget_ns && evicted > 0 && spent_ns >= budget_ns;
+}
 
 // Whether an image may be evicted now: not held from outside the recording thread, not a playing video's, its last submission done, unused for VKTL_KEEP_FRAMES frames.
 // An image whose content is the GPU's (gpu_owned: rendered, copied or computed into) is never a candidate: its storage holds what the CPU last wrote, not what the GPU made,
