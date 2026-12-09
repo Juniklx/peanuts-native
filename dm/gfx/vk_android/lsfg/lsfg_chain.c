@@ -31,6 +31,7 @@ typedef struct { struct { float ts; int fi, fis; } key; VkDeviceSize off; } lubo
 
 struct lsfg_chain {
     int bad;
+    lsfg_gpu_trace *trace;
     VkDescriptorPool pool; VkCommandPool cpool;
     VkSampler samp, samp_border, samp_edge;
     VkBuffer ubuf; VkDeviceMemory umem; uint8_t *umap; VkDeviceSize ustride; lubo ubo[MAX_UBO]; int nubo;
@@ -417,11 +418,14 @@ int lsfg_chain_debug_images(lsfg_chain *c, lsfg_dbg_img *out, int max) {
     return n;
 }
 
+void lsfg_chain_set_trace(lsfg_chain *c, lsfg_gpu_trace *trace) { c->trace = trace; }
+
 // LsfgChain::DispatchShared: mipmaps of the new frame, the 4 alpha stages at every level, beta
 void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, int with_beta) {
     barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     run(cb, &c->mip_pass, c->mip_sets[count % 2], groups(c->flow_ext.width, 6), groups(c->flow_ext.height, 6));
+    lsfg_trace_mark(c->trace, cb, LSFG_T_MIP);
     for (int s = 0; s < ALPHA_STAGES; s++) {
         cbar(cb);
         vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, c->alpha_pass[s].pipe);
@@ -432,12 +436,14 @@ void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, int wi
             vk.vkCmdDispatch(cb, groups(e.width, 3), groups(e.height, 3), 1);
         }
     }
+    lsfg_trace_mark(c->trace, cb, LSFG_T_ALPHA);
     // Alpha history must advance on every warm input; beta is pair-local scratch.
     if (!with_beta) return;
     VkExtent2D e = c->beta_t1[0]->ext; uint32_t gx = groups(e.width, 3), gy = groups(e.height, 3);
     cbar(cb); run(cb, &c->beta_pass[0], c->beta_first[count % HIST], gx, gy);
     for (int s = 1; s < BETA_STAGES - 1; s++) { cbar(cb); run(cb, &c->beta_pass[s], c->beta_sets[s - 1], gx, gy); }
     cbar(cb); run(cb, &c->beta_pass[4], c->beta_sets[3], groups(e.width, 5), groups(e.height, 5));
+    lsfg_trace_mark(c->trace, cb, LSFG_T_BETA);
 }
 
 // LsfgChain::DispatchGeneration: gamma at each level (delta at the finest three) for the generation's slot, then generate into its output
@@ -450,6 +456,7 @@ static void generate_slot(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, siz
         if (i < FIRST_DELTA_LEVEL) {
             cbar(cb); run(cb, &c->gamma_pass[0], g->g[slot].first[h], gx, gy);
             for (int k = 1; k < GAMMA_STAGES; k++) { cbar(cb); run(cb, &c->gamma_pass[k], g->g[slot].sets[k - 1], gx, gy); }
+            lsfg_trace_mark(c->trace, cb, LSFG_T_GAMMA);
             continue;
         }
         __typeof__(c->delta[0]) *d = &c->delta[i - FIRST_DELTA_LEVEL];
@@ -470,10 +477,13 @@ static void generate_slot(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, siz
                     k == 5 ? d->g[slot].sixth[h] : d->g[slot].sets[k < 5 ? k-1 : k-2];
                 run(cb, &c->delta_pass[k], set, gx, gy);
             }
+            if (!paired && p.gamma == GAMMA_STAGES - 1) lsfg_trace_mark(c->trace, cb, LSFG_T_GAMMA);
         }
+        lsfg_trace_mark(c->trace, cb, paired ? LSFG_T_PAIRED : LSFG_T_DELTA);
     }
     cbar(cb);
     run(cb, &c->gen_pass, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 4), groups(c->out_ext.height, 4));
+    lsfg_trace_mark(c->trace, cb, LSFG_T_GENERATE);
 }
 void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, size_t gen) {
     generate_slot(c, cb, count, gen_slot(ngen, gen), gen);
