@@ -1,0 +1,9 @@
+# FG-V11: lower LSFG compute synchronization overhead
+Base: FG-V10 06235b603eb1. No shader binaries, dimensions, precision formats, motion sampling phases, or frame rate policy changed.
+
+- DM_LSFG_PAIR_BARRIERS=1 (default 0): at each of the three fine levels, gamma and delta have distinct writable images. Their common alpha/beta and preceding-level inputs are read-only at that level. Run stages 0–4 in paired groups with a compute barrier before each group, then delta stages 5–9. Retain all intra-branch dependencies, level-to-level dependencies, and the final barrier. Original order remains when off. The generation path contains 66 compute barriers before and 51 after (15 fewer, ~22.7%); dispatch count is unchanged.
+- DM_LSFG_SKIP_UNUSED_BETA=1 (default 0): determine whether actual motion generation is needed before recording the shared chain. Always maintain original mip/alpha history for every warm input. Omit five beta compute dispatches and their five barriers only if no motion output will be generated; endpoint copies do not consume beta. Beta is rebuilt on the next generating pair.
+- DM_LSFG_OPT_LOG=1 (default 0): cumulative planned counts and estimated avoided barrier calls, not GPU timing or measured speedup.
+- Test fixed 30x2 at 1.5x, flow 50, same scene and physical display setting. Both flags off is the baseline; enable both, repeat; then test flow 60 and only if stable 75. Record visual artifacts, actual display gaps and native/output FPS. Check for image corruption; revert the pairing flag if any unexpected output. No new shader changes, artifact reduction or Vulkan device validation is claimed by this revision. Stage-specific GPU timestamps are deferred.
+
+Tests: schedule and motion dispatch classification on host; actual Android driver correctness requires on-device comparison. Preserve permanent APK signer and package ID. Upstream branches untouched.
