@@ -151,6 +151,7 @@ DM_LSFG_ADAPTIVE_PHASE	switch	`1` (Android, live, default 0) FG-V8: experimental
 DM_LSFG_ADAPTIVE_PHASE_LOG	diagnostic	`1` (Android, live, default 0) FG-V8: cumulative phase slot counts and predicted source-timestamp errors versus midpoint, not measured optical motion.
 DM_LSFG_ADAPT_RECOVERY	switch	`0` / `1` (Android, live, default 1) FG-V2: allow earlier recovery after at least 100 ms and consecutive near-nominal actual frame arrivals, for fixed 2x with a matching two-refresh game period.
 DM_LSFG_CAPTURE_AT	diagnostic	`=<input index>` (default 0) FG-V16: one-shot previous/current/gen0 PNGs at or after index; diagnostic capture stalls presentation.
+DM_LSFG_CAPTURE_PAD	diagnostic	`1` (restart, default 0) FG-V17: L3+R3 requests one diagnostic capture of the next eligible interpolation, including raw motion fields; normal gamepad actions retained.
 DM_LSFG_DLL	path	`=<file>` (Android, restart) the `Lossless.dll` frame generation loads its shaders from; the launcher sets it to its private copy; unset: frame generation is unavailable
 DM_LSFG_DUMP	switch	`=<n>` (live; set another value to dump again) the next n game frames that generate write the frame generation chain's images (inputs, flow input, motion fields) and their generated frames as PNGs into the DM_CTL folder, `lsfg-<count>-<name>.png`; each dump holds the present (diagnostic)
 DM_LSFG_FAST_RECOVERY	switch	`0` / `1` (Android, live, default 1) FG-V1: use 250 ms recovery instead of one second after a long frame in fixed 2x mode.
