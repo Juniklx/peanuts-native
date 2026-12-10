@@ -1141,6 +1141,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             int picSize = PictureFit.SIZE_MAX;
             float picAspect = 16f / 9f;
             String ctl = null;
+            runFgCapturePad = false;
             for (String kv : env) {   // the last line wins, as for the host
                 if (kv.startsWith("DM_OVERLAY=")) overlayEnv = !kv.substring(11).trim().equals("0");
                 if (kv.startsWith("DM_VK_STRETCH=")) stretch = envOn(kv.substring(14));
@@ -1150,6 +1151,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                     try { if (wh.length == 2 && Integer.parseInt(wh[0]) > 0 && Integer.parseInt(wh[1]) > 0) picAspect = Integer.parseInt(wh[0]) / (float) Integer.parseInt(wh[1]); } catch (NumberFormatException e) { /* the present ignores it too */ }
                 }
                 if (kv.startsWith("DM_CTL=")) ctl = kv.substring(7).trim();
+                if (kv.startsWith("DM_LSFG_CAPTURE_PAD=")) runFgCapturePad = envOn(kv.substring("DM_LSFG_CAPTURE_PAD=".length()));
                 if (kv.startsWith("DM_TEST_CRASH=")) testCrash = kv.substring(14).trim();
             }
             runCtl = ctl == null || ctl.isEmpty() ? null : ctl;
@@ -1218,6 +1220,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static int runPictureSize = PictureFit.SIZE_MAX;
     /** The run's live control file (DM_CTL), null when an env line turned it off: the in-game panel's changes then apply at the next start */
     private static String runCtl;
+    private static boolean runFgCapturePad;
+    private void requestFgCapture() {
+        if (!runFgCapturePad || !live()) return;
+        try (java.io.FileWriter w = new java.io.FileWriter(runCtl, true)) {
+            w.write("fgcapture\n");
+            Toast.makeText(this, "LSFG capture requested", Toast.LENGTH_SHORT).show();
+        } catch (IOException e) { Native.note("[RED] FG-V17 capture request: " + e.getMessage()); }
+    }
     /** A numeric switch's value as the host reads it: a number other than 0 is on */
     static boolean envOn(String v) { return envNum(v) != 0; }
     static double envNum(String v) { try { return Double.parseDouble(v.trim()); } catch (NumberFormatException e) { return 0; } }
@@ -1959,7 +1969,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 && (order.plays(e.getDeviceId()) || e.getAction() == KeyEvent.ACTION_DOWN && padKey(e.getKeyCode()) && order.active(pad(e.getDevice())))
                 && Native.key(e.getDeviceId(), e.getKeyCode(), e.getAction() == KeyEvent.ACTION_DOWN)) {
             HashSet<Integer> held = gameKeys.computeIfAbsent(e.getDeviceId(), x -> new HashSet<>());
+            boolean wasChord = held.contains(KeyEvent.KEYCODE_BUTTON_THUMBL) && held.contains(KeyEvent.KEYCODE_BUTTON_THUMBR);
             if (down) held.add(k); else held.remove(k);
+            if (runFgCapturePad && down && e.getRepeatCount() == 0 && !wasChord
+                    && held.contains(KeyEvent.KEYCODE_BUTTON_THUMBL) && held.contains(KeyEvent.KEYCODE_BUTTON_THUMBR))
+                requestFgCapture();
             padConnected(e.getDeviceId());
             return true;
         }
