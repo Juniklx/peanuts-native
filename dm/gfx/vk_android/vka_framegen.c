@@ -57,6 +57,20 @@ int nxhost_framegen_status(char *buf, int n) {
     return st;
 }
 
+#ifdef NX_LSFG
+static _Atomic int g_fg_capture_request;
+#endif
+int vka_fg_request_capture(void) {
+#ifdef NX_LSFG
+    const char *enable = getenv("DM_LSFG_CAPTURE_PAD");
+    if (!enable || !atoi(enable) || atomic_load(&g_on) <= 0) return 0;
+    atomic_store(&g_fg_capture_request, 1);
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 #ifndef NX_LSFG
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format,
                  double acq_s, double game_wait_s, uint64_t source_ns, int prev_present_ok, vka_img **gen, vka_img **replacement, double *hold, double *out_period) {   // PEANUTS(upstream-candidate)
@@ -285,7 +299,8 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng, int compact) {
         // Chain snapshots are parity-indexed; name the actual temporal endpoints.
         lsfg_dbg_img previous = im[(count-1)%2], current = im[count%2];
         previous.name = "previous"; current.name = "current";
-        im[0] = previous; im[1] = current; n = 2;
+        im[0] = previous; im[1] = current;
+        if (compact == 1) n = 2; // mode 2 retains all motion fields
     }
     for (size_t g = 0; g < ng && n < 16; g++) { static const char *gn[3] = {"gen0", "gen1", "gen2"}; im[n++] = (lsfg_dbg_img){F.out[g]->img, F.ext, VK_FORMAT_R8G8B8A8_UNORM, gn[g]}; }
     VkDeviceSize off[16], tot = 0;
@@ -325,22 +340,42 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng, int compact) {
             if (r) { disabled = 1; VLOG("FG-V16 capture: fence wait failed %d; readback retained, further dumps disabled", r); return; }
         }
     }
+    char prefix[100];
+    if (compact == 2) {
+        static unsigned capture_id;
+        snprintf(prefix, sizeof prefix, "lsfg-manual-%llu-%u-%llu", (unsigned long long)time(NULL),
+            ++capture_id, (unsigned long long)count);
+    } else snprintf(prefix, sizeof prefix, "lsfg-%llu", (unsigned long long)count);
     char line[600]; int o = snprintf(line, sizeof line, "frame generation: dump of game frame %llu (%zu generated, %ux%u, flow %d%%):", (unsigned long long)count, ng, F.ext.width, F.ext.height, F.flow);
     for (int i = 0; !r && i < n; i++) {
         int w = (int)im[i].ext.width, h = (int)im[i].ext.height; uint8_t *rgb = malloc((size_t)w * h * 3); if (!rgb) break;
         const uint8_t *s = (const uint8_t *)map + off[i]; float mx[3] = {0, 0, 0};
         if (im[i].fmt == VK_FORMAT_R16G16B16A16_SFLOAT) {
+            if (compact == 2) {
+                // Raw half-float channels: no rescaling, clipping or semantic guesses.
+                char raw[1200]; size_t bytes = (size_t)w * h * 8;
+                snprintf(raw, sizeof raw, "%s/%s-%s-%dx%d-rgba16f.bin", vka_ctl_dir(), prefix, im[i].name, w, h);
+                FILE *fp = fopen(raw, "wb");
+                int saved = 0;
+                if (fp) {
+                    saved = fwrite(s, 1, bytes, fp) == bytes;
+                    if (fclose(fp)) saved = 0;
+                    if (!saved) remove(raw);
+                }
+                VLOG("FG-V17 raw: %s %dx%d VkFormat %d %zu bytes %s", im[i].name, w, h, im[i].fmt, bytes, saved ? raw : "(not written)");
+            }
             const uint16_t *p = (const uint16_t *)s;
             for (size_t q = 0; q < (size_t)w * h; q++) for (int c = 0; c < 3; c++) { float v = fabsf(half_f(p[4 * q + c])); if (v > mx[c] && v < 65504.0f) mx[c] = v; }
             for (size_t q = 0; q < (size_t)w * h; q++) for (int c = 0; c < 3; c++) { float v = mx[c] > 0 ? half_f(p[4 * q + c]) / mx[c] : 0; if (v > 1) v = 1; if (v < -1) v = -1; rgb[3 * q + c] = (uint8_t)(128 + v * 127); }
         } else if (im[i].fmt == VK_FORMAT_R8_UNORM) { for (size_t q = 0; q < (size_t)w * h; q++) rgb[3 * q] = rgb[3 * q + 1] = rgb[3 * q + 2] = s[q]; }
         else { for (size_t q = 0; q < (size_t)w * h; q++) { rgb[3 * q] = s[4 * q]; rgb[3 * q + 1] = s[4 * q + 1]; rgb[3 * q + 2] = s[4 * q + 2]; } }
-        char path[1200]; snprintf(path, sizeof path, "%s/lsfg-%llu-%s.png", vka_ctl_dir(), (unsigned long long)count, im[i].name);
+        char path[1200]; snprintf(path, sizeof path, "%s/%s-%s.png", vka_ctl_dir(), prefix, im[i].name);
         int ok = vka_png_rgb(path, rgb, w, h); free(rgb);
         if (o < (int)sizeof line) o += snprintf(line + o, sizeof line - (size_t)o, " %s %dx%d%s", im[i].name, w, h, ok ? "" : " (not written)");
         if (im[i].fmt == VK_FORMAT_R16G16B16A16_SFLOAT && o < (int)sizeof line) o += snprintf(line + o, sizeof line - (size_t)o, " [max %.3g %.3g %.3g]", mx[0], mx[1], mx[2]);
     }
     if (r) VLOG("frame generation: dump of game frame %llu failed (%d)", (unsigned long long)count, r); else VLOG("%s", line);
+    if (compact == 2 && !r) VLOG("FG-V17 capture prefix: %s/%s", vka_ctl_dir(), prefix);
     if (fe) vk.vkDestroyFence(V.dev, fe, NULL);
     if (buf) vk.vkDestroyBuffer(V.dev, buf, NULL);
     if (mem) vk.vkFreeMemory(V.dev, mem, NULL);
@@ -585,12 +620,23 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
                      (unsigned long long)F.phase_resets, F.phase_mid_error * 1e3 / F.phase_valid, F.phase_selected_error * 1e3 / F.phase_valid, ph.dt * 1e3, ph.alpha);
         }
     }
-    { static int last, left; int d = VKA_ENV("DM_LSFG_DUMP", 0);   // (see fg_dump)
+    // Manual request has priority; do not read back two dumps for one pair.
+    int manual_dump = 0;
+    if (lsfg_capture_pair(count, !r, (unsigned)ng, !!plan.n) &&
+        atomic_exchange(&g_fg_capture_request, 0)) {
+        VLOG("FG-V17 capture: manual frame %llu flow %d%%, chronological endpoints and raw fields",
+             (unsigned long long)count, flow);
+        fg_dump(k, count, ng, 2);
+        manual_dump = 1;
+    }
+    { static int last, left; int d = VKA_ENV("DM_LSFG_DUMP", 0);
       if (d != last) { last = d; left = d > 0 ? d : 0; }
-      if (left > 0 && ng && !plan.n && !r) { left--; fg_dump(k, count, ng, 0); } }
+      if (!manual_dump && left > 0 && ng && !plan.n && !r) {
+          left--; fg_dump(k, count, ng, 0); manual_dump = 1;
+      } }
     { static int captured;
       int at = VKA_ENV("DM_LSFG_CAPTURE_AT", 0);
-      if (lsfg_capture_ready(at, count, !r, (unsigned)ng, !!plan.n, captured)) {
+      if (!manual_dump && lsfg_capture_ready(at, count, !r, (unsigned)ng, !!plan.n, captured)) {
           captured = 1;
           VLOG("FG-V16 capture: frame %llu, previous/current/gen0, flow %d%%, folder %s",
                (unsigned long long)count, flow, vka_ctl_dir());
