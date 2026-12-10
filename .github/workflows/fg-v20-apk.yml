@@ -1,0 +1,211 @@
+name: FG-V20 Android APK (permanent signer)
+
+on:
+  push:
+    branches: ['experimental/fg-v20']
+    paths:
+      - 'dm/**'
+      - 'android/**'
+      - '.github/workflows/fg-v20-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fg-v20-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    if: github.ref == 'refs/heads/experimental/fg-v20'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GAME: '01007EF00011E000'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Require original permanent BOTW signing key
+        env:
+          BOTW_DEBUG_KEYSTORE_B64: ${{ secrets.BOTW_DEBUG_KEYSTORE_B64 }}
+          BOTW_EXPECTED_SIGNER: ${{ vars.BOTW_EXPECTED_SIGNER_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$BOTW_DEBUG_KEYSTORE_B64" || ! "$BOTW_EXPECTED_SIGNER" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Original BOTW signing secret or pinned SHA-256 is missing. No replacement key will be generated."
+            exit 1
+          fi
+          umask 077
+          store="$RUNNER_TEMP/botw-permanent.keystore"
+          printf '%s' "$BOTW_DEBUG_KEYSTORE_B64" | base64 -d > "$store"
+          keytool -list -keystore "$store" -storepass android -alias androiddebugkey >/dev/null
+          actual="$(keytool -exportcert -keystore "$store" -storepass android -alias androiddebugkey | sha256sum | awk '{print $1}')"
+          if [[ "${actual,,}" != "${BOTW_EXPECTED_SIGNER,,}" ]]; then
+            echo "::error::Original key fingerprint differs from the pinned certificate."
+            exit 1
+          fi
+          echo "NX_BOTW_DEBUG_STORE=$store" >> "$GITHUB_ENV"
+          echo "Original signing key verified."
+
+      - name: Run frame generation regression tests
+        run: python3 peanuts/tests/test_fg_v1.py
+
+      - name: Run texture cache regression tests
+        run: |
+          cc -std=c11 -O2 dm/host/tests/t_android_texlimit.c -lm -o "$RUNNER_TEMP/texlimit"
+          "$RUNNER_TEMP/texlimit"
+
+      - name: Run small give-back byte preservation test
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra dm/host/tests/t_android_giveback.c -o "$RUNNER_TEMP/giveback"
+          "$RUNNER_TEMP/giveback"
+
+      - name: Run presentation ID mapping regression test
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror dm/host/tests/t_android_fg_present_ids.c -o "$RUNNER_TEMP/fg-present-ids"
+          "$RUNNER_TEMP/fg-present-ids"
+
+      - name: Run temporal phase regression test
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror dm/host/tests/t_android_fg_phase.c -lm -o "$RUNNER_TEMP/fg-phase"
+          "$RUNNER_TEMP/fg-phase"
+
+      - name: Run bounded resampling regression test
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror dm/host/tests/t_android_fg_resample.c -lm -o "$RUNNER_TEMP/fg-resample"
+          "$RUNNER_TEMP/fg-resample"
+
+      - name: Run independent LSFG dispatch schedule regression test
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror dm/host/tests/t_android_lsfg_dispatch_plan.c -o "$RUNNER_TEMP/lsfg-dispatch-plan"
+          "$RUNNER_TEMP/lsfg-dispatch-plan"
+
+      - name: Run LSFG GPU timestamp math regression test
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror dm/host/tests/t_android_lsfg_gpu_trace.c -o "$RUNNER_TEMP/lsfg-gpu-trace"
+          "$RUNNER_TEMP/lsfg-gpu-trace"
+
+      - name: Run LSFG input transfer eligibility regression test
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror dm/host/tests/t_android_lsfg_copy_plan.c -o "$RUNNER_TEMP/lsfg-copy-plan"
+          "$RUNNER_TEMP/lsfg-copy-plan"
+
+      - name: Run LSFG quality and capture gate regressions
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror dm/host/tests/t_android_lsfg_quality.c -o "$RUNNER_TEMP/lsfg-quality"
+          "$RUNNER_TEMP/lsfg-quality"
+
+      - name: Run isolated controller chord regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fg-chord"
+          "$JAVA_HOME_17_X64/bin/javac" -d "$RUNNER_TEMP/fg-chord" android/app/src/main/java/dev/nxnative/android/FgCaptureChord.java peanuts/tests/FgCaptureChordTest.java
+          "$JAVA_HOME_17_X64/bin/java" -cp "$RUNNER_TEMP/fg-chord" dev.nxnative.android.FgCaptureChordTest
+
+      - name: Android SDK and build prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/font-venv"
+          "$RUNNER_TEMP/font-venv/bin/python3" -m pip install --disable-pip-version-check 'fonttools==4.60.1'
+          echo "$RUNNER_TEMP/font-venv/bin" >> "$GITHUB_PATH"
+          sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(command -v sdkmanager)"; fi
+          "$sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/app/local.properties
+
+      - name: Compile original FG-V20 mask and correction shaders
+        shell: bash
+        run: |
+          set -euo pipefail
+          glslc="$ANDROID_HOME/ndk/28.2.13676358/shader-tools/linux-x86_64/glslc"
+          test -x "$glslc"
+          python3 dm/gfx/vk_android/lsfg/build_occlusion_v20.py "$glslc"
+          test -s dm/gfx/vk_android/lsfg/lsfg_occlusion_v20_spv.h
+
+      - name: Recover verified upstream 0.1.11 packer stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/upstream.apk"
+          curl -fL --retry 3 -o "$apk" 'https://github.com/igawa6/peanuts-native/releases/download/v0.1.11-1/PeanutsNative-0.1.11.apk'
+          echo "48ca2bc9b3f3faa42f789f774a9604ad0f58bfa07232942197d9fb36547acda8  $apk" | sha256sum -c -
+          stage="$RUNNER_TEMP/peanuts-pack-stage"
+          mkdir -p "$stage/lib" "$stage/python"
+          unzip -p "$apk" assets/pack/python.zip > "$RUNNER_TEMP/python.zip"
+          unzip -t "$RUNNER_TEMP/python.zip" >/dev/null
+          unzip -q "$RUNNER_TEMP/python.zip" -d "$stage/python"
+          for name in libpython3.14.so libnxpack.so libzbicdec.so libcra.so libdmsh_xlate.so libSPIRV-Tools-shared.so libdmsh_spvn.so libdmsh_rwspin.so libunoodle.so; do
+            unzip -p "$apk" "lib/arm64-v8a/$name" > "$stage/lib/$name"
+            test -s "$stage/lib/$name"
+          done
+          test -s "$stage/python/lib/python3.14/os.py"
+          test -s "$stage/python/lib/python3.14/site-packages/lz4/frame/_frame.cpython-314-aarch64-linux-android.so"
+          test -s "$stage/python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so"
+          python3 dm/gfx/tools/xlate_tree.py --check-lib "$stage/lib/libdmsh_xlate.so"
+          echo "NX_PACK_STAGE=$stage" >> "$GITHUB_ENV"
+
+      - name: Compile FG-V20 Android APK
+        working-directory: android/app
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_code=$((219000 + GITHUB_RUN_NUMBER))
+          echo "FG_VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --stacktrace \
+              -PnxGames="$GAME" \
+              -PnxApp=peanuts -PnxAppId=botwcpudiag \
+              -PnxVersion=0.1.11-FG-V20 -PnxVersionCode="$version_code" \
+              '-PnxLabel=Peanuts BOTW CPU Diagnostics' \
+              -PnxGenericHost=true -PnxLsfg=true -PnxKits=bundled \
+              -PnxPackStage="$NX_PACK_STAGE" apk 2>&1 | tee "$RUNNER_TEMP/fg-v20-gradle.log"; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]] || ! grep -Eq 'Received status code 429|429 Too Many Requests' "$RUNNER_TEMP/fg-v20-gradle.log"; then exit 1; fi
+            sleep "$((attempt * 45))"
+          done
+          test -s out/nxnative-android-peanuts.apk
+          mkdir -p "$RUNNER_TEMP/fg-v20-artifacts"
+          cp out/nxnative-android-peanuts.apk "$RUNNER_TEMP/fg-v20-artifacts/PeanutsNative-0.1.11-FG-V20.apk"
+
+      - name: Verify APK package, version and permanent certificate
+        env:
+          BOTW_EXPECTED_SIGNER: ${{ vars.BOTW_EXPECTED_SIGNER_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/fg-v20-artifacts"
+          apk=PeanutsNative-0.1.11-FG-V20.apk
+          badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")"
+          grep -F "package: name='dev.nxnative.android.botwcpudiag'" <<< "$badging"
+          grep -F "versionCode='$FG_VERSION_CODE'" <<< "$badging"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > SIGNING.txt
+          actual="$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' SIGNING.txt)"
+          if [[ ! "$BOTW_EXPECTED_SIGNER" =~ ^[0-9a-fA-F]{64}$ || "${actual,,}" != "${BOTW_EXPECTED_SIGNER,,}" ]]; then
+            echo "::error::APK certificate differs from original permanent signer."
+            exit 1
+          fi
+          echo "PERMANENT_SIGNER_VERIFIED=YES" | tee -a SIGNING.txt
+          sha256sum "$apk" > SHA256SUMS.txt
+
+      - name: Upload verified APK
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: peanuts-fg-v20-permanent-signed-apk
+          path: ${{ runner.temp }}/fg-v20-artifacts/*
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Remove permanent key from runner
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/botw-permanent.keystore"
