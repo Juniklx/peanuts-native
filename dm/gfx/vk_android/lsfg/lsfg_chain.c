@@ -15,9 +15,9 @@
 #include "lsfg.h"
 #include "lsfg_dispatch_plan.h"
 #include "lsfg_quality.h"
-#if __has_include("lsfg_occlusion_spv.h")
-#include "lsfg_occlusion_spv.h"
-#define LSFG_V19_SHADER 1
+#if __has_include("lsfg_occlusion_v20_spv.h")
+#include "lsfg_occlusion_v20_spv.h"
+#define LSFG_V20_SHADER 1
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -58,7 +58,12 @@ struct lsfg_chain {
     lpass delta_pass[DELTA_STAGES];
     struct { limg *t1[3], *t2[2], *out1, *out2; VkDescriptorSet shared_seed_next; struct { VkDescriptorSet first[HIST], sixth[HIST], sets[DELTA_STAGES - 2]; } g[LSFG_GENERATION_SLOTS]; } delta[DELTA_N];
     // generate
-    lpass gen_pass; VkPipeline occ_pipe; unsigned occ_strength; uint64_t occ_count;
+    lpass gen_pass, occ_mask_pass, occ_apply_pass;
+    unsigned occ_strength; uint64_t occ_count;
+    limg *occ_mask, *occ_original;
+    VkImage occ_outputs[LSFG_MAX_GENERATIONS];
+    VkDescriptorSet occ_mask_sets[2], occ_apply_sets[LSFG_MAX_GENERATIONS][2];
+    int occ_ab_requested, occ_ab_valid, occ_mask_valid;
     VkDescriptorSet gen_sets[LSFG_GENERATION_SLOTS][LSFG_MAX_GENERATIONS][2]; VkExtent2D out_ext;
 };
 
@@ -130,7 +135,7 @@ static VkDeviceSize ubo_get(lsfg_chain *c, float flow_scale, float ts, int fi, i
 
 // A pass: the compute pipeline of shader id with its set layout, one descriptor per binding in the order of types (the bindings lsfg_dll.c renumbered)
 typedef struct { int n; VkDescriptorType t; } lbind;
-static void pass_new(lsfg_chain *c, lpass *p, const lsfg_modules *mods, uint32_t id, const lbind *b, int nb) {
+static void pass_code(lsfg_chain *c, lpass *p, const uint32_t *words, size_t nwords, uint32_t id, const lbind *b, int nb, const VkSpecializationInfo *spec) {
     if (c->bad) return;
     VkDescriptorSetLayoutBinding bs[32]; uint32_t n = 0;
     for (int i = 0; i < nb; i++) for (int j = 0; j < b[i].n && n < 32; j++, n++) bs[n] = (VkDescriptorSetLayoutBinding){n, b[i].t, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
@@ -138,41 +143,18 @@ static void pass_new(lsfg_chain *c, lpass *p, const lsfg_modules *mods, uint32_t
     VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &p->dsl);
     VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &p->dsl};
     if (!r) r = vk.vkCreatePipelineLayout(V.dev, &li, NULL, &p->pl);
-    const lsfg_module *m = lsfg_module_get(mods, id);
     VkShaderModule sm = VK_NULL_HANDLE;
-    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = m ? m->nwords * 4u : 0, .pCode = m ? m->words : NULL};
-    if (!r) r = m ? vk.vkCreateShaderModule(V.dev, &mi, NULL, &sm) : VK_ERROR_INITIALIZATION_FAILED;
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nwords * 4u, .pCode = words};
+    if (!r) r = words ? vk.vkCreateShaderModule(V.dev, &mi, NULL, &sm) : VK_ERROR_INITIALIZATION_FAILED;
     VkComputePipelineCreateInfo pi = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = sm, .pName = "main"}, .layout = p->pl};
+        .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = sm, .pName = "main", .pSpecializationInfo = spec}, .layout = p->pl};
     if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &pi, NULL, &p->pipe);
     if (sm) vk.vkDestroyShaderModule(V.dev, sm, NULL);
     if (r) { VRED("lsfg: pipeline of shader %u: %d", id, r); c->bad = 1; }
 }
-// Share Generate's existing immutable layout and descriptors. The optional
-// pass reads and writes only its own output pixel after a compute barrier.
-static void occlusion_new(lsfg_chain *c, int percent) {
-    if (percent <= 0 || percent > 100 || c->bad) return;
-#ifdef LSFG_V19_SHADER
-    VkShaderModule sm = VK_NULL_HANDLE;
-    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = sizeof(lsfg_occlusion_spv), .pCode = lsfg_occlusion_spv};
-    VkResult r = vk.vkCreateShaderModule(V.dev, &mi, NULL, &sm);
-    float strength = percent / 100.0f;
-    VkSpecializationMapEntry entry = {0, 0, sizeof strength};
-    VkSpecializationInfo spec = {1, &entry, sizeof strength, &strength};
-    VkComputePipelineCreateInfo pi = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-            .module = sm, .pName = "main", .pSpecializationInfo = &spec}, .layout = c->gen_pass.pl};
-    if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &pi, NULL, &c->occ_pipe);
-    if (sm) vk.vkDestroyShaderModule(V.dev, sm, NULL);
-    if (r) {
-        if (c->occ_pipe) lk.vkDestroyPipeline(V.dev, c->occ_pipe, NULL);
-        c->occ_pipe = VK_NULL_HANDLE;
-        VLOG("FG-V19 occlusion: pipeline failed %d, original Generate retained", r);
-    } else c->occ_strength = (unsigned)percent;
-#else
-    VLOG("FG-V19 occlusion: shader unavailable in this build, original Generate retained");
-#endif
+static void pass_new(lsfg_chain *c, lpass *p, const lsfg_modules *mods, uint32_t id, const lbind *b, int nb) {
+    const lsfg_module *m = lsfg_module_get(mods, id);
+    pass_code(c,p,m ? m->words : NULL,m ? m->nwords : 0,id,b,nb,NULL);
 }
 static VkDescriptorSet set_new(lsfg_chain *c, const lpass *p) {
     if (c->bad) return VK_NULL_HANDLE;
@@ -248,6 +230,52 @@ static void run(VkCommandBuffer cb, const lpass *p, VkDescriptorSet s, uint32_t 
 
 static VkExtent2D halve(VkExtent2D e) { return (VkExtent2D){(e.width + 1) >> 1, (e.height + 1) >> 1}; }
 
+// Optional resources remain owned by the chain even on partial setup failure.
+// Restore the original path on failure; never publish incomplete descriptor sets.
+static void occlusion_new(lsfg_chain *c, int percent, VkImage outs[], VkImageView views[]) {
+    if (percent <= 0 || percent > 100 || c->bad) return;
+#ifdef LSFG_V20_SHADER
+    const lbind mask_b[]={{1,S_SMP},{3,S_TEX},{1,S_STO}};
+    const lbind apply_b[]={{1,S_SMP},{4,S_TEX},{1,S_STO}};
+    float strength=percent/100.0f;
+    VkSpecializationMapEntry entry={0,0,sizeof strength};
+    VkSpecializationInfo spec={1,&entry,sizeof strength,&strength};
+    c->occ_mask=img_new(c,c->delta[DELTA_N-1].out1->ext,LSFG_FORMAT);
+    pass_code(c,&c->occ_mask_pass,lsfg_occ_mask_spv,sizeof lsfg_occ_mask_spv/4,20001,mask_b,3,NULL);
+    pass_code(c,&c->occ_apply_pass,lsfg_occ_apply_spv,sizeof lsfg_occ_apply_spv/4,20002,apply_b,3,&spec);
+    lwriter w;
+    for(int k=0;k<2&&!c->bad;k++){
+        c->occ_mask_sets[k]=set_new(c,&c->occ_mask_pass);
+        if(c->bad)break;
+        w_begin(&w,c,c->occ_mask_sets[k]); w_samp(&w,c->samp_edge);
+        w_tex(&w,c->frames[1-k]); w_tex(&w,c->frames[k]); w_tex(&w,c->delta[DELTA_N-1].out1);
+        w_store(&w,c->occ_mask); w_end(&w);
+        for(int t=0;t<LSFG_MAX_GENERATIONS&&!c->bad;t++){
+            c->occ_apply_sets[t][k]=set_new(c,&c->occ_apply_pass);
+            if(c->bad)break;
+            w_begin(&w,c,c->occ_apply_sets[t][k]); w_samp(&w,c->samp_edge);
+            w_tex(&w,c->frames[1-k]); w_tex(&w,c->frames[k]); w_tex(&w,c->delta[DELTA_N-1].out1);
+            w_tex(&w,c->occ_mask); w_view(&w,views[t]); w_end(&w);
+        }
+    }
+    if(c->bad){
+        c->bad=0;
+        VLOG("FG-V20 occlusion: optional setup failed, original Generate retained");
+        return;
+    }
+    c->occ_strength=(unsigned)percent;
+    for(int t=0;t<LSFG_MAX_GENERATIONS;t++)c->occ_outputs[t]=outs[t];
+    if(VKA_ENV("DM_LSFG_OCCLUSION_AB",0)){
+        c->occ_original=img_new(c,c->out_ext,LSFG_FORMAT);
+        if(c->bad){c->bad=0;c->occ_original=NULL;VLOG("FG-V20 A/B: allocation failed");}
+    }
+    VLOG("FG-V20 occlusion: mask %ux%u, strength %u, A/B %d",
+        c->occ_mask->ext.width,c->occ_mask->ext.height,c->occ_strength,c->occ_original!=NULL);
+#else
+    (void)outs; (void)views;
+    VLOG("FG-V20 occlusion: shaders unavailable in this build, original Generate retained");
+#endif
+}
 // ---------- The chain ----------
 lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_scale, VkImage outs[LSFG_MAX_GENERATIONS], VkImageView out_views[LSFG_MAX_GENERATIONS]) {
     if (!lk_load()) return NULL;
@@ -256,7 +284,7 @@ lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_
     lwriter w;
     // Descriptor pool, samplers, uniform buffer
     VkDescriptorPoolSize ps[4] = {{S_UBO, DESCRIPTORS_PER_TYPE}, {S_SMP, DESCRIPTORS_PER_TYPE}, {S_TEX, DESCRIPTORS_PER_TYPE}, {S_STO, DESCRIPTORS_PER_TYPE}};
-    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = FIXED_SETS + SETS_PER_SLOT * LSFG_GENERATION_SLOTS, .poolSizeCount = 4, .pPoolSizes = ps};
+    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = FIXED_SETS + SETS_PER_SLOT * LSFG_GENERATION_SLOTS + 8, .poolSizeCount = 4, .pPoolSizes = ps};
     if (vk.vkCreateDescriptorPool(V.dev, &pi, NULL, &c->pool)) { VRED("lsfg: descriptor pool"); c->bad = 1; }
     c->samp = sampler_new(c, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_COMPARE_OP_NEVER, 0);
     c->samp_border = sampler_new(c, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_COMPARE_OP_NEVER, 1);
@@ -418,9 +446,7 @@ lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_
     PASS(&c->gen_pass, LSFG_SH_GENERATE, {1, S_UBO}, {2, S_SMP}, {5, S_TEX}, {1, S_STO});
     c->out_ext = ext;
     int occ = VKA_ENV("DM_LSFG_OCCLUSION", 0);
-    occlusion_new(c, occ);
-    VLOG("FG-V19 occlusion: requested %d, effective %u, midpoint postpass, original Generate retained",
-        occ, c->occ_strength);
+    VLOG("FG-V20 occlusion requested %d", occ);
     for (int s = 0; s < LSFG_GENERATION_SLOTS && !c->bad; s++) {
         VkDeviceSize ub = ubo_get_ui(c, flow_scale, slot_timestamp((size_t)s), 0, 0, ui);
         for (int t = 0; t < LSFG_MAX_GENERATIONS; t++) for (int k = 0; k < 2 && !c->bad; k++) {
@@ -432,6 +458,7 @@ lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_
         }
     }
 
+    occlusion_new(c, occ, outs, out_views);
     // Every image in GENERAL layout, once (the outputs too)
     if (!c->bad) {
         VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = V.qf};
@@ -443,7 +470,7 @@ lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_
         VkCommandBufferBeginInfo cbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
         if (!r) r = vk.vkBeginCommandBuffer(cb, &cbi);
         if (!r) {
-            for (int i = 0; i < c->nimg; i++) vka_img_barrier(cb, c->imgs[i].img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            for (int i = 0; i < c->nimg; i++) if (c->imgs[i].view) vka_img_barrier(cb, c->imgs[i].img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
             for (int t = 0; t < LSFG_MAX_GENERATIONS; t++) vka_img_barrier(cb, outs[t], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
             r = vk.vkEndCommandBuffer(cb);
         }
@@ -468,7 +495,7 @@ void lsfg_chain_free(lsfg_chain *c) {
         if (c->imgs[i].img) vk.vkDestroyImage(V.dev, c->imgs[i].img, NULL);
         if (c->imgs[i].mem) vk.vkFreeMemory(V.dev, c->imgs[i].mem, NULL);
     }
-    if (c->occ_pipe) lk.vkDestroyPipeline(V.dev, c->occ_pipe, NULL);
+    pass_free(&c->occ_mask_pass); pass_free(&c->occ_apply_pass);
     pass_free(&c->mip_pass); pass_free(&c->gen_pass);
     for (int i = 0; i < ALPHA_STAGES; i++) pass_free(&c->alpha_pass[i]);
     for (int i = 0; i < BETA_STAGES; i++) pass_free(&c->beta_pass[i]);
@@ -490,7 +517,14 @@ int lsfg_chain_debug_images(lsfg_chain *c, lsfg_dbg_img *out, int max) {
     static const char *nm[7] = {"in0", "in1", "flow_mip0", "gamma_coarse", "gamma_fine", "delta_out1", "delta_out2"};
     int n = 0;
     for (int i = 0; i < 7 && n < max; i++) if (l[i]) out[n++] = (lsfg_dbg_img){l[i]->img, l[i]->ext, l[i]->fmt, nm[i]};
+    if(c->occ_mask_valid && n<max) out[n++]=(lsfg_dbg_img){c->occ_mask->img,c->occ_mask->ext,c->occ_mask->fmt,"occlusion_mask"};
+    if(c->occ_ab_valid && n<max) out[n++]=(lsfg_dbg_img){c->occ_original->img,c->occ_original->ext,c->occ_original->fmt,"gen0-original"};
     return n;
+}
+void lsfg_chain_set_ab(lsfg_chain *c,int requested){
+    c->occ_ab_requested=requested;
+    c->occ_ab_valid=0;
+    c->occ_mask_valid=0;
 }
 
 void lsfg_chain_set_trace(lsfg_chain *c, lsfg_gpu_trace *trace) { c->trace = trace; }
@@ -573,17 +607,31 @@ static void generate_slot(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, siz
         if (c->trace->split_generate) lsfg_trace_mark(c->trace, cb, LSFG_T_GENERATE_SYNC);
     }
     run(cb, &c->gen_pass, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 4), groups(c->out_ext.height, 4));
-    if (c->occ_pipe && slot == 0) {
-        cbar(cb);
-        lpass post = c->gen_pass;
-        post.pipe = c->occ_pipe;
-        run(cb, &post, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 3), groups(c->out_ext.height, 3));
-        if (++c->occ_count == 1 || c->occ_count % 120 == 0)
-            VLOG("FG-V19 occlusion: recorded %llu midpoint corrections, strength %u",
-                (unsigned long long)c->occ_count, c->occ_strength);
-    }
-    // Inclusive Generate sample now includes the optional correction.
     lsfg_trace_mark(c->trace, cb, LSFG_T_GENERATE);
+    if (c->occ_strength && slot == 0) {
+        if(c->occ_ab_requested && c->occ_original && gen==0){
+            barrier(cb,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
+            VkImageCopy cp={{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},
+                {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{c->out_ext.width,c->out_ext.height,1}};
+            vk.vkCmdCopyImage(cb,c->occ_outputs[gen],VK_IMAGE_LAYOUT_GENERAL,c->occ_original->img,VK_IMAGE_LAYOUT_GENERAL,1,&cp);
+            barrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
+            c->occ_ab_valid=1;
+            lsfg_trace_mark(c->trace,cb,LSFG_T_OCC_AB);
+        }
+        cbar(cb);
+        run(cb,&c->occ_mask_pass,c->occ_mask_sets[count%2],groups(c->occ_mask->ext.width,3),groups(c->occ_mask->ext.height,3));
+        lsfg_trace_mark(c->trace,cb,LSFG_T_OCC_MASK);
+        cbar(cb);
+        run(cb,&c->occ_apply_pass,c->occ_apply_sets[gen][count%2],groups(c->out_ext.width,3),groups(c->out_ext.height,3));
+        lsfg_trace_mark(c->trace,cb,LSFG_T_OCC_APPLY);
+        c->occ_mask_valid=1;
+        if(++c->occ_count==1 || c->occ_count%120==0)
+            VLOG("FG-V20 occlusion: recorded %llu midpoint corrections, strength %u",
+                (unsigned long long)c->occ_count,c->occ_strength);
+    }
     if (c->trace) c->trace->reused_seeds += reused;
     if (VKA_ENV("DM_LSFG_OPT_LOG", 0)) {
         c->generated++; c->reused_seeds += reused;
