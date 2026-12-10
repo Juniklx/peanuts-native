@@ -164,6 +164,7 @@ DM_LSFG_GPU_PROFILE	diagnostic	`=<n>` (live, default 0) FG-V12: sample GPU elaps
 DM_LSFG_INPUT_COPY	switch	`1` (live, default 0) FG-V13: exact-format transfer copy for compatible 1:1 RGBA8 input.
 DM_LSFG_MIN_FPS	player	`=<fps>` (Android, live, default 30; 0 = none) for a game whose speed follows its measured frame rate (`fps_decouple`), frame generation only runs while the game itself stays at this frame rate or more
 DM_LSFG_MULT	switch	`=<n>` (Android, live, default 2) frame generation's frames per game frame, 2 to 4; the launcher sets it
+DM_LSFG_OCCLUSION	switch	`=<percent>` (chain creation, default 0; 1..100 enables) FG-V19 experimental midpoint postpass, motion-aligned contrast preference; original Generate retained and fallback on pipeline failure. Restart for A/B.
 DM_LSFG_OPT_LOG	diagnostic	`1` (live, default 0) log recorded work, input path and reused seed counters.
 DM_LSFG_PAIR_BARRIERS	switch	`1` (live, default 0) FG-V11: pair independent same-level gamma/delta stages.
 DM_LSFG_RECOVERY_LOG	switch	`0` / `1` (Android, live, default 0) Log frame generation state transitions, recovery time, and output hold.
