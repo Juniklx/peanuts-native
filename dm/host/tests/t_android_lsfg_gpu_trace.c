@@ -13,6 +13,9 @@ int main(void) {
     assert(6+3*11+1<=LSFG_T_MAX);
     // V15 adds at most one timestamp per generation (3 total).
     assert(6+3*12+1<=LSFG_T_MAX);
+    // V20: classification, correction and optional diagnostic copy boundaries.
+    assert(6+3*15+1<=LSFG_T_MAX);
+    assert(LSFG_T_OCC_MASK!=LSFG_T_OCC_APPLY && LSFG_T_OCC_AB!=LSFG_T_OCC_MASK);
     puts("t_android_lsfg_gpu_trace: ok");
     return 0;
 }
