@@ -3,7 +3,8 @@
 #include <stdint.h>
 enum { LSFG_T_START, LSFG_T_INPUT_SYNC, LSFG_T_COPY, LSFG_T_MIP, LSFG_T_ALPHA, LSFG_T_BETA,
        LSFG_T_GAMMA, LSFG_T_DELTA, LSFG_T_PAIRED, LSFG_T_GENERATE_SYNC, LSFG_T_GENERATE,
-       LSFG_T_ENDPOINT, LSFG_T_END, LSFG_T_KINDS, LSFG_T_MAX = 48 };
+       LSFG_T_OCC_AB, LSFG_T_OCC_MASK, LSFG_T_OCC_APPLY,
+       LSFG_T_ENDPOINT, LSFG_T_END, LSFG_T_KINDS, LSFG_T_MAX = 64 };
 static inline uint64_t lsfg_tick_delta(uint64_t a, uint64_t b, unsigned bits) {
     if (!bits || bits > 64) return 0;
     uint64_t d = b - a;
