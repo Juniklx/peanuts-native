@@ -56,6 +56,7 @@ typedef struct lsfg_chain lsfg_chain;
 #include "lsfg_gpu_trace.h"
 // Recording-only pointer; clear before leaving the current command buffer.
 void lsfg_chain_set_trace(lsfg_chain *c, lsfg_gpu_trace *trace);
+void lsfg_chain_set_ab(lsfg_chain *c, int requested);
 // The chain for frames of extent ext (RGBA8 UNORM inputs); flow_scale 0.25..1 is the optical flow's resolution. outs[g] are the images generation g writes (storage, RGBA8)
 lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_scale, VkImage outs[LSFG_MAX_GENERATIONS], VkImageView out_views[LSFG_MAX_GENERATIONS]);
 void lsfg_chain_free(lsfg_chain *c);   // the GPU must be done with it
