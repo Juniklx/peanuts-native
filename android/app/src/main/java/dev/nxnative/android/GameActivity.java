@@ -1221,12 +1221,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     /** The run's live control file (DM_CTL), null when an env line turned it off: the in-game panel's changes then apply at the next start */
     private static String runCtl;
     private static boolean runFgCapturePad;
+    private final FgCaptureChord fgCaptureChord = new FgCaptureChord();
     private void requestFgCapture() {
         if (!runFgCapturePad || !live()) return;
         try (java.io.FileWriter w = new java.io.FileWriter(runCtl, true)) {
             w.write("fgcapture\n");
             Toast.makeText(this, "LSFG capture requested", Toast.LENGTH_SHORT).show();
-        } catch (IOException e) { Native.note("[RED] FG-V17 capture request: " + e.getMessage()); }
+        } catch (IOException e) { Native.note("[RED] FG-V18 capture request: " + e.getMessage()); }
     }
     /** A numeric switch's value as the host reads it: a number other than 0 is on */
     static boolean envOn(String v) { return envNum(v) != 0; }
@@ -1747,6 +1748,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
      * while the panel takes the controller (their releases go to the panel)
      */
     private void releaseGameInput() {
+        fgCaptureChord.clear();
         if (!input) return;
         for (Map.Entry<Integer, HashSet<Integer>> d : gameKeys.entrySet()) for (int k : d.getValue()) Native.key(d.getKey(), k, false);
         gameKeys.clear();
@@ -1847,6 +1849,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
     private boolean resumedNow;
     @Override protected void onPause() {
+        fgCaptureChord.clear();
         runningDisplayMode.clear(this);   // PEANUTS: a background activity keeps no display request
         resumedNow = false;
         rotationWatch.pause();   // PEANUTS: #811
@@ -1913,6 +1916,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         deviceAxes.remove(id);
     }
     @Override public void onInputDeviceRemoved(int id) {
+        fgCaptureChord.remove(id);
         Native.deviceRemoved(id); deviceAxes.remove(id);
         if (padMotion != null) padMotion.detach(id);
         if (order != null) order.removed(id);
@@ -1962,6 +1966,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (e.getAction() == KeyEvent.ACTION_UP && (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_A || e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_START)) unpause();
             return true;
         }
+        // FG-V18 diagnostic mode reserves both stick clicks BEFORE Native.key.
+        // No crouch/scope events can leak from the first half of the chord.
+        if (runFgCapturePad && live() && input && gamepad(e.getSource())
+                && e.getDevice() != null && !e.getDevice().isVirtual()
+                && (down || up) && (k == KeyEvent.KEYCODE_BUTTON_THUMBL || k == KeyEvent.KEYCODE_BUTTON_THUMBR)) {
+            if (order.plays(e.getDeviceId())) {
+                if (fgCaptureChord.event(e.getDeviceId(), k == KeyEvent.KEYCODE_BUTTON_THUMBL ? 1 : 2,
+                        down, e.getRepeatCount())) requestFgCapture();
+                return true;
+            }
+        }
         // Back from the phone and keyboard keys stay with the launcher: the host takes only pad buttons
         // A device without a player gets one from its first pad key (PadOrder.active: a phone's own gamepad-like device that never sends one takes none)
         if (input && gamepad(e.getSource()) && e.getDevice() != null && !e.getDevice().isVirtual()
@@ -1969,11 +1984,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 && (order.plays(e.getDeviceId()) || e.getAction() == KeyEvent.ACTION_DOWN && padKey(e.getKeyCode()) && order.active(pad(e.getDevice())))
                 && Native.key(e.getDeviceId(), e.getKeyCode(), e.getAction() == KeyEvent.ACTION_DOWN)) {
             HashSet<Integer> held = gameKeys.computeIfAbsent(e.getDeviceId(), x -> new HashSet<>());
-            boolean wasChord = held.contains(KeyEvent.KEYCODE_BUTTON_THUMBL) && held.contains(KeyEvent.KEYCODE_BUTTON_THUMBR);
             if (down) held.add(k); else held.remove(k);
-            if (runFgCapturePad && down && e.getRepeatCount() == 0 && !wasChord
-                    && held.contains(KeyEvent.KEYCODE_BUTTON_THUMBL) && held.contains(KeyEvent.KEYCODE_BUTTON_THUMBR))
-                requestFgCapture();
             padConnected(e.getDeviceId());
             return true;
         }
