@@ -151,10 +151,14 @@ static void fgq_collect(fg_gpu_sample *s) {
         ms[t->kind[i]] += d; total += d;
         if (t->level[i] < 7) levels[t->level[i]] += d;
     }
+    double correction = ms[LSFG_T_OCC_MASK] + ms[LSFG_T_OCC_APPLY];
+    double generate_total = ms[LSFG_T_GENERATE_SYNC] + ms[LSFG_T_GENERATE] + correction + ms[LSFG_T_OCC_AB];
+    VLOG("FG-V20 GPU: frame %llu flow %d motion %u original %.3f mask %.3f apply %.3f correction %.3f capture_copy %.3f ms",
+         (unsigned long long)s->frame,s->flow,s->motion,ms[LSFG_T_GENERATE],ms[LSFG_T_OCC_MASK],ms[LSFG_T_OCC_APPLY],correction,ms[LSFG_T_OCC_AB]);
     VLOG("FG-V12 GPU: frame %llu flow %d paired %d motion %u marks %u total %.3f ms; copy %.3f mip %.3f alpha %.3f beta %.3f gamma %.3f delta %.3f gamma+delta %.3f generate %.3f endpoint %.3f tail %.3f ms",
          (unsigned long long)s->frame, s->flow, s->paired, s->motion, t->n, total,
          ms[LSFG_T_INPUT_SYNC] + ms[LSFG_T_COPY], ms[LSFG_T_MIP], ms[LSFG_T_ALPHA], ms[LSFG_T_BETA],
-         ms[LSFG_T_GAMMA], ms[LSFG_T_DELTA], ms[LSFG_T_PAIRED], ms[LSFG_T_GENERATE_SYNC] + ms[LSFG_T_GENERATE], ms[LSFG_T_ENDPOINT], ms[LSFG_T_END]);
+         ms[LSFG_T_GAMMA], ms[LSFG_T_DELTA], ms[LSFG_T_PAIRED], generate_total, ms[LSFG_T_ENDPOINT], ms[LSFG_T_END]);
     VLOG("FG-V13 input GPU: frame %llu flow %d motion %u path %s source VkFormat %d sync %.3f transfer %.3f ms",
          (unsigned long long)s->frame, s->flow, s->motion,
          s->copy_kind == 2 ? "own-format-copy" : s->copy_kind == 1 ? "same-format-copy" : "blit",
@@ -164,7 +168,7 @@ static void fgq_collect(fg_gpu_sample *s) {
          levels[0], levels[1], levels[2], levels[3], levels[4], levels[5], levels[6]);
     VLOG("FG-V15 generate GPU: frame %llu flow %d motion %u scoped %u split %u sync %.3f dispatch %.3f inclusive %.3f ms",
          (unsigned long long)s->frame, s->flow, s->motion, t->scoped_generations, t->split_generate,
-         ms[LSFG_T_GENERATE_SYNC], ms[LSFG_T_GENERATE], ms[LSFG_T_GENERATE_SYNC] + ms[LSFG_T_GENERATE]);
+         ms[LSFG_T_GENERATE_SYNC], ms[LSFG_T_GENERATE] + correction + ms[LSFG_T_OCC_AB], generate_total);
 }
 static lsfg_gpu_trace *fgq_begin(unsigned k, VkCommandBuffer cb, uint64_t frame, int flow) {
     int every = VKA_ENV("DM_LSFG_GPU_PROFILE", 0);
@@ -540,6 +544,10 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         if (before > after) F.rs_v10_saved += before - after;
     }
     if (rs_on && !plan.n) F.rs_v10_blocks[rs_block ? rs_block : 5]++;
+    // Only capture a request that existed before this pair was recorded.
+    int manual_ready = lsfg_capture_pair(count, 1, (unsigned)ng, !!plan.n) &&
+        atomic_load(&g_fg_capture_request);
+    lsfg_chain_set_ab(F.chain, manual_ready && !phase_on);
     unsigned motion = vkfg_rs_motion_count(plan, (unsigned)ng);
     if (trace) F.fr[k].sample.motion = motion;
     int skip_beta = VKA_ENV("DM_LSFG_SKIP_UNUSED_BETA", 0) && !motion;
@@ -622,7 +630,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     }
     // Manual request has priority; do not read back two dumps for one pair.
     int manual_dump = 0;
-    if (lsfg_capture_pair(count, !r, (unsigned)ng, !!plan.n) &&
+    if (manual_ready && lsfg_capture_pair(count, !r, (unsigned)ng, !!plan.n) &&
         atomic_exchange(&g_fg_capture_request, 0)) {
         VLOG("FG-V17 capture: manual frame %llu flow %d%%, chronological endpoints and raw fields",
              (unsigned long long)count, flow);
