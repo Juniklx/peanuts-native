@@ -14,6 +14,7 @@
 #include "../vka.h"
 #include "lsfg.h"
 #include "lsfg_dispatch_plan.h"
+#include "lsfg_quality.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,7 +28,7 @@ _Static_assert(GAMMA_STAGES == 5 && DELTA_STAGES == 10, "FG-V11 dispatch schedul
 
 typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkExtent2D ext; VkFormat fmt; } limg;
 typedef struct { VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline pipe; } lpass;
-typedef struct { struct { float ts; int fi, fis; } key; VkDeviceSize off; } lubo;
+typedef struct { struct { float ts; int fi, fis; unsigned ui; } key; VkDeviceSize off; } lubo;
 
 struct lsfg_chain {
     int bad;
@@ -110,13 +111,16 @@ static VkSampler sampler_new(lsfg_chain *c, VkSamplerAddressMode mode, VkCompare
 // The constants of a pass (Eden's LsfgConstants, 48 bytes) at their offset in the chain's uniform buffer; one entry per distinct (timestamp, first_iter, first_iter_s)
 typedef struct { uint32_t input_offset[2], first_iter, first_iter_s, advanced_color_kind, hdr_support; float resolution_inv_scale, timestamp, ui_threshold; uint32_t pad[3]; } lconst;
 _Static_assert(sizeof(lconst) == 48, "LsfgConstants");
-static VkDeviceSize ubo_get(lsfg_chain *c, float flow_scale, float ts, int fi, int fis) {
-    for (int i = 0; i < c->nubo; i++) if (c->ubo[i].key.ts == ts && c->ubo[i].key.fi == fi && c->ubo[i].key.fis == fis) return c->ubo[i].off;
+static VkDeviceSize ubo_get_ui(lsfg_chain *c, float flow_scale, float ts, int fi, int fis, unsigned ui) {
+    for (int i = 0; i < c->nubo; i++) if (c->ubo[i].key.ts == ts && c->ubo[i].key.fi == fi && c->ubo[i].key.fis == fis && c->ubo[i].key.ui == ui) return c->ubo[i].off;
     if (c->nubo >= MAX_UBO) { VRED("lsfg: more than %d constant blocks", MAX_UBO); c->bad = 1; return 0; }
-    lubo *u = &c->ubo[c->nubo]; u->key.ts = ts; u->key.fi = fi; u->key.fis = fis; u->off = (VkDeviceSize)c->nubo * c->ustride; c->nubo++;
-    lconst k = {{0, 0}, fi ? 1u : 0u, fis ? 1u : 0u, 0, 0, 1.0f / flow_scale, ts, 0.5f, {0, 0, 0}};
+    lubo *u = &c->ubo[c->nubo]; u->key.ts = ts; u->key.fi = fi; u->key.fis = fis; u->key.ui = ui; u->off = (VkDeviceSize)c->nubo * c->ustride; c->nubo++;
+    lconst k = {{0, 0}, fi ? 1u : 0u, fis ? 1u : 0u, 0, 0, 1.0f / flow_scale, ts, ui / 100.0f, {0, 0, 0}};
     if (c->umap) memcpy(c->umap + u->off, &k, sizeof k);
     return u->off;
+}
+static VkDeviceSize ubo_get(lsfg_chain *c, float flow_scale, float ts, int fi, int fis) {
+    return ubo_get_ui(c, flow_scale, ts, fi, fis, 50);
 }
 
 // A pass: the compute pipeline of shader id with its set layout, one descriptor per binding in the order of types (the bindings lsfg_dll.c renumbered)
@@ -376,11 +380,14 @@ lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_
         }
     }
 
+    // Generate-only experiment: keep all motion-estimation constants unchanged.
+    unsigned ui = lsfg_ui_percent(VKA_ENV("DM_LSFG_UI_THRESHOLD", 50));
+    VLOG("FG-V16 quality: Generate ui_threshold %.2f (experimental, motion estimation unchanged)", ui / 100.0);
     // Generate (LsfgGenerate): for each slot and output, two sets (which input is the previous frame)
     PASS(&c->gen_pass, LSFG_SH_GENERATE, {1, S_UBO}, {2, S_SMP}, {5, S_TEX}, {1, S_STO});
     c->out_ext = ext;
     for (int s = 0; s < LSFG_GENERATION_SLOTS && !c->bad; s++) {
-        VkDeviceSize ub = ubo_get(c, flow_scale, slot_timestamp((size_t)s), 0, 0);
+        VkDeviceSize ub = ubo_get_ui(c, flow_scale, slot_timestamp((size_t)s), 0, 0, ui);
         for (int t = 0; t < LSFG_MAX_GENERATIONS; t++) for (int k = 0; k < 2 && !c->bad; k++) {
             c->gen_sets[s][t][k] = set_new(c, &c->gen_pass);
             if (c->bad) break;
