@@ -1971,11 +1971,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (runFgCapturePad && live() && input && gamepad(e.getSource())
                 && e.getDevice() != null && !e.getDevice().isVirtual()
                 && (down || up) && (k == KeyEvent.KEYCODE_BUTTON_THUMBL || k == KeyEvent.KEYCODE_BUTTON_THUMBR)) {
-            if (order.plays(e.getDeviceId())) {
+            if (order.plays(e.getDeviceId()) || down && padKey(k) && order.active(pad(e.getDevice()))) {
                 if (fgCaptureChord.event(e.getDeviceId(), k == KeyEvent.KEYCODE_BUTTON_THUMBL ? 1 : 2,
                         down, e.getRepeatCount())) requestFgCapture();
-                return true;
+                padConnected(e.getDeviceId());
             }
+            return true;
         }
         // Back from the phone and keyboard keys stay with the launcher: the host takes only pad buttons
         // A device without a player gets one from its first pad key (PadOrder.active: a phone's own gamepad-like device that never sends one takes none)
