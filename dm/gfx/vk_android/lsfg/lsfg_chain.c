@@ -15,6 +15,10 @@
 #include "lsfg.h"
 #include "lsfg_dispatch_plan.h"
 #include "lsfg_quality.h"
+#if __has_include("lsfg_occlusion_spv.h")
+#include "lsfg_occlusion_spv.h"
+#define LSFG_V19_SHADER 1
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -54,7 +58,8 @@ struct lsfg_chain {
     lpass delta_pass[DELTA_STAGES];
     struct { limg *t1[3], *t2[2], *out1, *out2; VkDescriptorSet shared_seed_next; struct { VkDescriptorSet first[HIST], sixth[HIST], sets[DELTA_STAGES - 2]; } g[LSFG_GENERATION_SLOTS]; } delta[DELTA_N];
     // generate
-    lpass gen_pass; VkDescriptorSet gen_sets[LSFG_GENERATION_SLOTS][LSFG_MAX_GENERATIONS][2]; VkExtent2D out_ext;
+    lpass gen_pass; VkPipeline occ_pipe; unsigned occ_strength; uint64_t occ_count;
+    VkDescriptorSet gen_sets[LSFG_GENERATION_SLOTS][LSFG_MAX_GENERATIONS][2]; VkExtent2D out_ext;
 };
 
 // Entry points the replay's table (vka.h) does not carry
@@ -142,6 +147,32 @@ static void pass_new(lsfg_chain *c, lpass *p, const lsfg_modules *mods, uint32_t
     if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &pi, NULL, &p->pipe);
     if (sm) vk.vkDestroyShaderModule(V.dev, sm, NULL);
     if (r) { VRED("lsfg: pipeline of shader %u: %d", id, r); c->bad = 1; }
+}
+// Share Generate's existing immutable layout and descriptors. The optional
+// pass reads and writes only its own output pixel after a compute barrier.
+static void occlusion_new(lsfg_chain *c, int percent) {
+    if (percent <= 0 || percent > 100 || c->bad) return;
+#ifdef LSFG_V19_SHADER
+    VkShaderModule sm = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = sizeof(lsfg_occlusion_spv), .pCode = lsfg_occlusion_spv};
+    VkResult r = vk.vkCreateShaderModule(V.dev, &mi, NULL, &sm);
+    float strength = percent / 100.0f;
+    VkSpecializationMapEntry entry = {0, 0, sizeof strength};
+    VkSpecializationInfo spec = {1, &entry, sizeof strength, &strength};
+    VkComputePipelineCreateInfo pi = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            .module = sm, .pName = "main", .pSpecializationInfo = &spec}, .layout = c->gen_pass.pl};
+    if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &pi, NULL, &c->occ_pipe);
+    if (sm) vk.vkDestroyShaderModule(V.dev, sm, NULL);
+    if (r) {
+        if (c->occ_pipe) lk.vkDestroyPipeline(V.dev, c->occ_pipe, NULL);
+        c->occ_pipe = VK_NULL_HANDLE;
+        VLOG("FG-V19 occlusion: pipeline failed %d, original Generate retained", r);
+    } else c->occ_strength = (unsigned)percent;
+#else
+    VLOG("FG-V19 occlusion: shader unavailable in this build, original Generate retained");
+#endif
 }
 static VkDescriptorSet set_new(lsfg_chain *c, const lpass *p) {
     if (c->bad) return VK_NULL_HANDLE;
@@ -386,6 +417,10 @@ lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_
     // Generate (LsfgGenerate): for each slot and output, two sets (which input is the previous frame)
     PASS(&c->gen_pass, LSFG_SH_GENERATE, {1, S_UBO}, {2, S_SMP}, {5, S_TEX}, {1, S_STO});
     c->out_ext = ext;
+    int occ = VKA_ENV("DM_LSFG_OCCLUSION", 0);
+    occlusion_new(c, occ);
+    VLOG("FG-V19 occlusion: requested %d, effective %u, midpoint postpass, original Generate retained",
+        occ, c->occ_strength);
     for (int s = 0; s < LSFG_GENERATION_SLOTS && !c->bad; s++) {
         VkDeviceSize ub = ubo_get_ui(c, flow_scale, slot_timestamp((size_t)s), 0, 0, ui);
         for (int t = 0; t < LSFG_MAX_GENERATIONS; t++) for (int k = 0; k < 2 && !c->bad; k++) {
@@ -433,6 +468,7 @@ void lsfg_chain_free(lsfg_chain *c) {
         if (c->imgs[i].img) vk.vkDestroyImage(V.dev, c->imgs[i].img, NULL);
         if (c->imgs[i].mem) vk.vkFreeMemory(V.dev, c->imgs[i].mem, NULL);
     }
+    if (c->occ_pipe) lk.vkDestroyPipeline(V.dev, c->occ_pipe, NULL);
     pass_free(&c->mip_pass); pass_free(&c->gen_pass);
     for (int i = 0; i < ALPHA_STAGES; i++) pass_free(&c->alpha_pass[i]);
     for (int i = 0; i < BETA_STAGES; i++) pass_free(&c->beta_pass[i]);
@@ -537,6 +573,16 @@ static void generate_slot(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, siz
         if (c->trace->split_generate) lsfg_trace_mark(c->trace, cb, LSFG_T_GENERATE_SYNC);
     }
     run(cb, &c->gen_pass, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 4), groups(c->out_ext.height, 4));
+    if (c->occ_pipe && slot == 0) {
+        cbar(cb);
+        lpass post = c->gen_pass;
+        post.pipe = c->occ_pipe;
+        run(cb, &post, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 3), groups(c->out_ext.height, 3));
+        if (++c->occ_count == 1 || c->occ_count % 120 == 0)
+            VLOG("FG-V19 occlusion: recorded %llu midpoint corrections, strength %u",
+                (unsigned long long)c->occ_count, c->occ_strength);
+    }
+    // Inclusive Generate sample now includes the optional correction.
     lsfg_trace_mark(c->trace, cb, LSFG_T_GENERATE);
     if (c->trace) c->trace->reused_seeds += reused;
     if (VKA_ENV("DM_LSFG_OPT_LOG", 0)) {
