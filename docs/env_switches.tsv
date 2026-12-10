@@ -150,18 +150,29 @@ DM_LSFG_ADAPTIVE_LOG	diagnostic	`1` (Android, live, default 0) FG-V7: mode activ
 DM_LSFG_ADAPTIVE_PHASE	switch	`1` (Android, live, default 0) FG-V8: experimental adaptive-60 generated-sample phase selection using guest present reservation timestamps and existing immutable LSFG timestamp slots. Real frames remain unmodified. Reset after gaps, failed presents and mode changes; no new GPU buffers.
 DM_LSFG_ADAPTIVE_PHASE_LOG	diagnostic	`1` (Android, live, default 0) FG-V8: cumulative phase slot counts and predicted source-timestamp errors versus midpoint, not measured optical motion.
 DM_LSFG_ADAPT_RECOVERY	switch	`0` / `1` (Android, live, default 1) FG-V2: allow earlier recovery after at least 100 ms and consecutive near-nominal actual frame arrivals, for fixed 2x with a matching two-refresh game period.
+DM_LSFG_CAPTURE_AT	diagnostic	`=<input index>` (default 0) FG-V16: one-shot previous/current/gen0 PNGs at or after index; diagnostic capture stalls presentation.
 DM_LSFG_DLL	path	`=<file>` (Android, restart) the `Lossless.dll` frame generation loads its shaders from; the launcher sets it to its private copy; unset: frame generation is unavailable
 DM_LSFG_DUMP	switch	`=<n>` (live; set another value to dump again) the next n game frames that generate write the frame generation chain's images (inputs, flow input, motion fields) and their generated frames as PNGs into the DM_CTL folder, `lsfg-<count>-<name>.png`; each dump holds the present (diagnostic)
 DM_LSFG_FAST_RECOVERY	switch	`0` / `1` (Android, live, default 1) FG-V1: use 250 ms recovery instead of one second after a long frame in fixed 2x mode.
 DM_LSFG_FIXED_GRID_HOLD	switch	`0` / `1` (Android, live, default 1) FG-V2: use one measured refresh per output in fixed 2x when the nominal game period is within 2% of two refreshes and measured interval is at most 1.5 nominal periods.
 DM_LSFG_FLOW	switch	`=<pct>` (Android, live, default 75) frame generation's motion estimation resolution in % (25-100; `0` auto, the game's own resolution); the launcher sets it
+DM_LSFG_GENERATE_BARRIER	switch	`1` (live, default 0) FG-V15: experimental resource-scoped dependency before Generate.
+DM_LSFG_GENERATE_SPLIT_PROFILE	diagnostic	`1` (live, default 0) FG-V15: separate Generate barrier and dispatch timestamps.
 DM_LSFG_GEN_PREWAIT	switch	`0` / `1` (Android, live, default 1) a generated frame carries its game frame's timeline fence to the present (`vka_present.c` present_main): the present thread's CPU wait (`DM_VK_PRESENT_PREWAIT`) and the copy's submission wait for it, as for the game frame's own copy; with host-signalled timelines (`DM_VK_TL_HOST`) the driver could otherwise hold a generated frame's copy back while Android already showed the image (black bands on the AYN Thor). `0` presents generated frames without a fence, as before [PEANUTS]
+DM_LSFG_GPU_PROFILE	diagnostic	`=<n>` (live, default 0) FG-V12: sample GPU elapsed timestamps every n warm inputs.
+DM_LSFG_INPUT_COPY	switch	`1` (live, default 0) FG-V13: exact-format transfer copy for compatible 1:1 RGBA8 input.
 DM_LSFG_MIN_FPS	player	`=<fps>` (Android, live, default 30; 0 = none) for a game whose speed follows its measured frame rate (`fps_decouple`), frame generation only runs while the game itself stays at this frame rate or more
 DM_LSFG_MULT	switch	`=<n>` (Android, live, default 2) frame generation's frames per game frame, 2 to 4; the launcher sets it
+DM_LSFG_OPT_LOG	diagnostic	`1` (live, default 0) log recorded work, input path and reused seed counters.
+DM_LSFG_PAIR_BARRIERS	switch	`1` (live, default 0) FG-V11: pair independent same-level gamma/delta stages.
 DM_LSFG_RECOVERY_LOG	switch	`0` / `1` (Android, live, default 0) Log frame generation state transitions, recovery time, and output hold.
 DM_LSFG_RESAMPLE	switch	`1` (Android, live, default 0) FG-V9: bounded pairwise temporal resampling on adaptive 60. May replace native output with a quantized interpolated sample, at most two outputs per input pair; uses existing buffers and guards. Not independent asynchronous scheduling.
 DM_LSFG_RESAMPLE_LOG	diagnostic	`1` (Android, live, default 0) FG-V9: resampled pairs, fallbacks, planned interpolations and copied/native endpoints, replaced native outputs and source-time quantization error.
+DM_LSFG_RESAMPLE_REAL_FIRST	switch	`1` (live, default 1) FG-V10: keep the final native output and cap motion interpolation to one per resampled pair.
+DM_LSFG_REUSE_MOTION_SEED	switch	`1` (live, default 0) FG-V14: reuse identical fine-level seed results when pairing is enabled.
+DM_LSFG_SKIP_UNUSED_BETA	switch	`1` (live, default 0) FG-V11: omit beta when no interpolation is planned; preserve alpha history.
 DM_LSFG_TARGET	switch	`=<fps>` (Android, live, default 0) a target frame rate for frame generation instead of the fixed multiplier (the multiplier follows it); `0` uses `DM_LSFG_MULT`; the launcher sets it
+DM_LSFG_UI_THRESHOLD	switch	`=<percent>` (chain creation, default 50; 0..100) FG-V16: experimental Generate-only ui_threshold uniform; semantics and benefit unverified. Restart for comparison.
 DM_MAIN_HANDOFF_NOTIFY	switch	`1` wakes the guest main thread when its higher-priority same-core peer leaves a handoff. A timed recheck covers other runnable-state changes. The Android launcher enables it for a matching `android_thread_tuning` profile with host-managed pacing. [PEANUTS]
 DM_MARK_DRAWS	diagnostic	`=<n>` logs `[mark] frame …: … draws` once, at the first of 5 frames in a row with n draws or more, in seconds from process start and on the wall clock: the time from launch to a scene (a level's 3D frames) read off the log
 DM_MARK_KEYS_STOP	switch	`1` drops the remaining `DM_KEYS` steps when `DM_MARK_DRAWS` logs its mark, so presses that only lead to the test scene stop there
