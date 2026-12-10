@@ -17,6 +17,7 @@
 #ifdef NX_LSFG
 #include "lsfg/lsfg.h"
 #include "lsfg/lsfg_copy_plan.h"
+#include "lsfg/lsfg_quality.h"
 #include "vka_fg_pace.h"   // PEANUTS(upstream-candidate): closed-loop pacing math
 #include "vka_fg_phase.h"
 #include "vka_fg_resample.h"
@@ -276,12 +277,22 @@ static float half_f(uint16_t h) {
     uint32_t s = h >> 15, e = h >> 10 & 31, m = h & 1023; float v = e == 0 ? m / 16777216.0f : e == 31 ? 65504.0f : (1.0f + m / 1024.0f) * (float)(1u << e) / 32768.0f;
     return s ? -v : v;
 }
-static void fg_dump(unsigned k, uint64_t count, size_t ng) {
+static void fg_dump(unsigned k, uint64_t count, size_t ng, int compact) {
+    static int disabled;
+    if (disabled) return;
     lsfg_dbg_img im[16]; int n = lsfg_chain_debug_images(F.chain, im, 12);
+    if (compact && n >= 2) {
+        // Chain snapshots are parity-indexed; name the actual temporal endpoints.
+        lsfg_dbg_img previous = im[(count-1)%2], current = im[count%2];
+        previous.name = "previous"; current.name = "current";
+        im[0] = previous; im[1] = current; n = 2;
+    }
     for (size_t g = 0; g < ng && n < 16; g++) { static const char *gn[3] = {"gen0", "gen1", "gen2"}; im[n++] = (lsfg_dbg_img){F.out[g]->img, F.ext, VK_FORMAT_R8G8B8A8_UNORM, gn[g]}; }
     VkDeviceSize off[16], tot = 0;
     for (int i = 0; i < n; i++) { int bpp = im[i].fmt == VK_FORMAT_R8_UNORM ? 1 : im[i].fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4; off[i] = tot; tot += ((VkDeviceSize)im[i].ext.width * im[i].ext.height * bpp + 255) & ~(VkDeviceSize)255; }
-    vk.vkWaitForFences(V.dev, 1, &F.fr[k].fence, VK_TRUE, 2000000000ull);
+    if (vk.vkWaitForFences(V.dev, 1, &F.fr[k].fence, VK_TRUE, 2000000000ull) != VK_SUCCESS) {
+        VLOG("FG-V16 capture: skipped, input fence not ready"); return;
+    }
     VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; void *map = NULL; VkCommandBuffer cb = VK_NULL_HANDLE; VkFence fe = VK_NULL_HANDLE;
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = tot, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, &buf);
@@ -307,7 +318,12 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng) {
         vk.vkEndCommandBuffer(cb);
         VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
         pthread_mutex_lock(&V.qmu); r = vk.vkQueueSubmit(V.q, 1, &si, fe); pthread_mutex_unlock(&V.qmu);
-        if (!r) r = vk.vkWaitForFences(V.dev, 1, &fe, VK_TRUE, 2000000000ull);
+        if (!r) {
+            r = vk.vkWaitForFences(V.dev, 1, &fe, VK_TRUE, 2000000000ull);
+            // On a timeout/error the command may still reference the readback.
+            // Retain these objects until process exit and never reuse this CB.
+            if (r) { disabled = 1; VLOG("FG-V16 capture: fence wait failed %d; readback retained, further dumps disabled", r); return; }
+        }
     }
     char line[600]; int o = snprintf(line, sizeof line, "frame generation: dump of game frame %llu (%zu generated, %ux%u, flow %d%%):", (unsigned long long)count, ng, F.ext.width, F.ext.height, F.flow);
     for (int i = 0; !r && i < n; i++) {
@@ -571,7 +587,16 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     }
     { static int last, left; int d = VKA_ENV("DM_LSFG_DUMP", 0);   // (see fg_dump)
       if (d != last) { last = d; left = d > 0 ? d : 0; }
-      if (left > 0 && ng && !plan.n) { left--; fg_dump(k, count, ng); } }
+      if (left > 0 && ng && !plan.n && !r) { left--; fg_dump(k, count, ng, 0); } }
+    { static int captured;
+      int at = VKA_ENV("DM_LSFG_CAPTURE_AT", 0);
+      if (lsfg_capture_ready(at, count, !r, (unsigned)ng, !!plan.n, captured)) {
+          captured = 1;
+          VLOG("FG-V16 capture: frame %llu, previous/current/gen0, flow %d%%, folder %s",
+               (unsigned long long)count, flow, vka_ctl_dir());
+          fg_dump(k, count, ng, 1);
+      }
+    }
     for (size_t g = 0; g < ng; g++) gen[g] = F.out[g];
     F.prev_ng = ng + (*replacement != NULL);   // FG-V9: any extra or replacement output contributes to FIFO pressure
     if (plan.n && !r) F.pacer.issued = rs_generated;  // track actual interpolation cost for the probe
