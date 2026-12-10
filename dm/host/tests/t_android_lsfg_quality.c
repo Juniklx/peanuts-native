@@ -13,6 +13,12 @@ int main(void) {
     assert(!lsfg_capture_ready(900,900,1,2,0,0));
     assert(!lsfg_capture_ready(900,900,1,1,1,0));
     assert(!lsfg_capture_ready(900,900,1,1,0,1));
+    assert(lsfg_capture_pair(1,1,1,0));
+    assert(!lsfg_capture_pair(0,1,1,0));
+    assert(!lsfg_capture_pair(1,0,1,0));
+    assert(!lsfg_capture_pair(1,1,0,0));
+    assert(!lsfg_capture_pair(1,1,2,0));
+    assert(!lsfg_capture_pair(1,1,1,1));
     puts("t_android_lsfg_quality: ok");
     return 0;
 }
