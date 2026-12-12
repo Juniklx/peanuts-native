@@ -253,6 +253,12 @@ void vka_tex_alias_stats(char *b, size_t n) {
 // Image replacement and retirement still invalidate every bucket, since an image can have several serials.
 static vksm_epochs g_tmap_gen;
 static _Atomic uint32_t g_tgen, *g_tver, *g_sver;   // the recording thread's view memo: see unref_locked
+static void v95_invalidate(vka_img *im) {
+    if(im && im->v95_atlas) {
+        im->v95_atlas=0;
+        atomic_fetch_add_explicit(&g_tgen,1,memory_order_release);
+    }
+}
 static _Atomic uint8_t *g_tisbuf;                   // per texture ID: registered as a buffer texture (vka_tex_id_is_buffer)
 static smap_ent *map_get(uint64_t s) { return vksm_get(&g_smap, s); }
 static void map_put(uint64_t s, vka_img *im) { vksm_put(&g_smap, s, im); }   // (no memory for a new key: the texture has no entry, so its next lookup makes its image again; the old image goes when its refs do)
@@ -2006,6 +2012,7 @@ static void bc_sync_flush_locked(VkCommandBuffer cb, const int *ids, int nids, v
                     }
                 }
                 if (nreg) vk.vkCmdCopyImage(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, nreg, reg);
+                v95_invalidate(dst);
                 dst->gpu_owned = 1;
                 static _Atomic int n_bc;
                 if (atomic_fetch_add(&n_bc, 1) < 8)
@@ -2724,11 +2731,117 @@ cut:;
     return 1;
 }
 static int img_own(vka_img *im, VkCommandBuffer cb);
+#include "vka_bc4_r8_v95.h"
+#include "vka_mask2x_v96.h"
+// Four immutable content-keyed comparison images at most. Keep them alive
+// for process lifetime, since recorded descriptors may still refer to them.
+// V100: same BC4 coverage decoder, with explicit block-aligned dimensions.
+static void v100_bc4_atlas(const uint8_t *src,uint8_t *dst,unsigned w,unsigned h) {
+    for(unsigned y=0;y<h;y+=4) for(unsigned x=0;x<w;x+=4) {
+        v95_bc4_block(src,dst+(size_t)y*w+x,w); src+=8;
+    }
+}
+static uint64_t v95_content_hash(const uint8_t *p,size_t n) {
+    uint64_t h=UINT64_C(14695981039346656037);
+    for(size_t i=0;i<n;i++) h=(h^p[i])*UINT64_C(1099511628211);
+    return h;
+}
+#define V95_SLOTS 4
+static struct { VkImage image; VkImageView view; vka_imem mem; uint64_t hash;
+    uint8_t *source; unsigned scale, width; _Atomic unsigned selected; } g_v95[V95_SLOTS];
+static uint64_t g_v95_bytes;
+static void v95_atlas_match(vka_img *im,const tex_t *t,VkCommandBuffer cb) {
+    if(!VKA_ENV("DM_VK_BC4_R8_V95",0) || !cb || !t->mem ||
+       im->mode!=ST_FILL || im->track || im->gpu_owned || im->vpool || im->rs ||
+       im->vtrack || im->gl_ahb || im->lvk || im->depth!=1 ||
+       im->rsc || im->par || im->nkids || im->base || im->is_video ||
+       (im->w!=512 && !(im->w==256 && VKA_ENV("DM_VK_UI_ATLAS_SECONDARY_V100",0))) ||
+       im->h!=1024 || im->levels!=1 || im->layers!=1 || im->samples!=1 ||
+       im->f.vk!=VK_FORMAT_BC4_UNORM_BLOCK || t->d.format!=0x49 ||
+       t->d.target!=NVN_TEXTURE_TARGET_2D || t->d.flags!=0x4 ||
+       VKA_ENV("DM_VK_POOL_SLOT_BIND",0)) return;
+    const unsigned width=im->w;
+    const size_t PIX=(size_t)width*1024, RAW=PIX/2;
+    unsigned scale=VKA_ENV("DM_VK_UI_ATLAS_2X_V96",0)?2:1;
+    unsigned aw=width*scale, ah=1024*scale;
+    size_t pixels=(size_t)aw*ah;
+    uint8_t *raw=malloc(RAW);
+    if(!raw) return;
+    if(nvn_deswizzle(&t->d,0,0,t->mem,raw,width*2)) { free(raw); return; }
+    uint64_t hash=v95_content_hash(raw,RAW);
+    unsigned idx=V95_SLOTS;
+    for(unsigned i=0;i<V95_SLOTS;i++) {
+        if(g_v95[i].view && g_v95[i].scale==scale && g_v95[i].width==width && g_v95[i].hash==hash && !memcmp(g_v95[i].source,raw,RAW)) {
+            im->v95_atlas=(uint8_t)(i+1); free(raw);
+            atomic_fetch_add_explicit(&g_tgen,1,memory_order_release); return;
+        }
+        if(!g_v95[i].image && idx==V95_SLOTS) idx=i;
+    }
+    if(idx==V95_SLOTS) { free(raw); return; }
+    VkFormat fmt=VK_FORMAT_R8_UNORM;
+    VkFormatFeatureFlags ff=feats(fmt);
+    if(!(ff&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) || !(ff&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) { free(raw); return; }
+    VkImageCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,.imageType=VK_IMAGE_TYPE_2D,
+        .format=fmt,.extent={aw,ah,1},.mipLevels=1,.arrayLayers=1,.samples=VK_SAMPLE_COUNT_1_BIT,
+        .tiling=VK_IMAGE_TILING_OPTIMAL,.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,
+        .initialLayout=VK_IMAGE_LAYOUT_UNDEFINED};
+    VkImage image=VK_NULL_HANDLE;
+    if(vk.vkCreateImage(V.dev,&ci,NULL,&image)) { free(raw); return; }
+    VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev,image,&mr);
+    uint32_t mt=vka_mem_type(mr.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0);
+    const uint64_t cap=scale==2?8u<<20:4u<<20;
+    if(mt==UINT32_MAX || g_v95_bytes>cap || mr.size>cap-g_v95_bytes ||
+       (g_img_lim && (g_img_bytes+vka_imem_zbytes()>=g_img_lim || mr.size>g_img_lim-g_img_bytes-vka_imem_zbytes())) ||
+       vka_imem_bind(image,mt,&mr,&g_v95[idx].mem)) {
+        vk.vkDestroyImage(V.dev,image,NULL); free(raw); return;
+    }
+    // The observed BOTW binding is a 2D array (one layer) with RGB=ONE,
+    // alpha=R. Preserve that swizzle, never sRGB-decode a coverage mask.
+    VkImageViewCreateInfo vi={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image=image,.viewType=VK_IMAGE_VIEW_TYPE_2D_ARRAY,.format=fmt,
+        .components={VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_R},
+        .subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+    VkImageView view=VK_NULL_HANDLE;
+    if(vk.vkCreateImageView(V.dev,&vi,NULL,&view)) goto fail;
+    vka_span span;
+    if(scale==2) {
+        uint8_t *work=malloc(PIX*3u);
+        if(!work) goto fail;
+        if(!vka_scratch(pixels,16,&span)) { free(work); goto fail; }
+        if(width==512) {
+            v95_bc4_atlas(raw,work);
+            v96_mask2x(work,work+PIX,(uint8_t *)span.ptr,512,1024);
+        } else {
+            v100_bc4_atlas(raw,work,width,1024);
+            v96_mask2x(work,work+PIX,(uint8_t *)span.ptr,width,1024);
+        }
+        free(work);
+    } else {
+        if(!vka_scratch(PIX,16,&span)) goto fail;
+        if(width==512) v95_bc4_atlas(raw,(uint8_t *)span.ptr);
+        else v100_bc4_atlas(raw,(uint8_t *)span.ptr,width,1024);
+    }
+    vka_img_barrier(cb,image,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL);
+    VkBufferImageCopy cp={span.off,aw,ah,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{aw,ah,1}};
+    vk.vkCmdCopyBufferToImage(cb,span.buf,image,VK_IMAGE_LAYOUT_GENERAL,1,&cp);
+    vka_barrier(cb);
+    g_v95[idx].image=image; g_v95[idx].view=view; g_v95[idx].hash=hash; g_v95[idx].source=raw; g_v95[idx].scale=scale; g_v95[idx].width=width;
+    g_v95_bytes+=mr.size; g_img_bytes+=mr.size; vka_mem_grew(mr.size);
+    im->v95_atlas=(uint8_t)(idx+1); atomic_fetch_add_explicit(&g_tgen,1,memory_order_release);
+    VLOG("V100 BC4 R8: decoded serial %llu hash %016llx %ux1024 -> %ux%u (%llu bytes allocated)",
+         (unsigned long long)im->serial,(unsigned long long)hash,width,aw,ah,(unsigned long long)mr.size);
+    return;
+fail:
+    if(view) vk.vkDestroyImageView(V.dev,view,NULL);
+    vk.vkDestroyImage(V.dev,image,NULL); vka_imem_free(&g_v95[idx].mem); free(raw);
+}
 static void upload(vka_img *im, const tex_t *t, VkCommandBuffer cb) {   // (callers hold g_tmu)
+    v95_invalidate(im);
     // PEANUTS: the storage's texels are the texture's size: a scaled image is made 1x first (vka_resscale.inc); when that cannot be done now, the upload is left out
     if (im->rsc && rs_set_locked(im, cb, 0, RS_WHY_UPLOAD, 0) <= 0) { vka_rs_st.skip++; VRED_ONCE("res scale: an upload into scaled texture serial %llu was left out (it could not be made 1x then)", (unsigned long long)im->serial); return; }
     if (im->m.z) img_own(im, cb);   // a CPU write into a zero-shared image's storage (vka_tex_prepare): memory of its own before the upload
     uint64_t t0 = now_ns(), nb = 0; upload_(im, t, cb, &nb);
+    if(nb) v95_atlas_match(im,t,vka_up_cur(cb));
     atomic_fetch_add_explicit(&g_up_ns, now_ns() - t0, memory_order_relaxed); atomic_fetch_add_explicit(&g_up_bytes, nb, memory_order_relaxed);
 }
 static void upload_(vka_img *im, const tex_t *t, VkCommandBuffer cb, uint64_t *nbytes) {
@@ -3057,6 +3170,7 @@ static void img_written_core(vka_img *im, int color_level, int bc_mode, const bc
     if (!im->gpu_owned && im->m.size >= big_min()) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 64)   // large images: the first GPU write (DM_VK_BIGIMG_MB)
         VLOG("large image serial %llu %ux%u layers %u format %#x (%.1f MiB): first GPU write at frame %llu (%s:%d), sampled by %u draws before, %u other textures over its storage", (unsigned long long)im->serial,
              im->w, im->h, im->layers, im->d.format, im->m.size / 1048576.0, (unsigned long long)vka_frame(), file, line, im->nsamp, im->novl); }
+    v95_invalidate(im);
     im->gpu_owned = 1;
     im->last_fence = vka_fence_last();
     if (bc_mode == 0) bc_sync_queue_locked(im); // PEANUTS (PR #167)
@@ -3123,6 +3237,7 @@ void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads) { if (uploads) *uploa
 static vka_img **g_redo; static int g_nredo, g_redocap;
 static void redo_add_locked(vka_img *im) {   // (g_tmu held) its guest storage holds a write the next prepare must read again
     if (im && im->par) im = im->par;   // (a level child's storage is its parent's: the parent is uploaded)
+    v95_invalidate(im);
     if (!im || im->gpu_owned || im->cpu_dirty) return;
     if (g_nredo == g_redocap) { int ncap = g_redocap ? g_redocap * 2 : 64; vka_img **nq = realloc(g_redo, (size_t)ncap * sizeof *nq); if (!nq) return; g_redo = nq; g_redocap = ncap; }   // PEANUTS(upstream-candidate)
     im->cpu_dirty = 1;
@@ -3794,6 +3909,21 @@ static VkImageView view_of(const treg_ent *e, vka_img *im, int vt_want, int stor
     } else if (vt == VK_IMAGE_VIEW_TYPE_1D || vt == VK_IMAGE_VIEW_TYPE_2D) na = 1;
     else if (vt == VK_IMAGE_VIEW_TYPE_3D) { a0 = 0; na = 1; }
     VkImageAspectFlags asp = im->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : e->t.stencil || (v && v->set_dsmode && v->dsmode) ? VK_IMAGE_ASPECT_STENCIL_BIT : im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT;
+    if(im->v95_atlas && im->v95_atlas<=V95_SLOTS && !im->gpu_owned && !im->rsc && !im->cpu_dirty &&
+       !im->track && !im->vtrack && !im->par && !im->nkids && !im->is_video &&
+       im->mode==ST_FILL && !strict && !VKA_ENV("DM_VK_POOL_SLOT_BIND",0) &&
+       !storage && !e->img && !ovr && vt_want>=0 && vt==VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
+       l0==0 && nl==1 && a0==0 && na==1 && f.view==VK_FORMAT_BC4_UNORM_BLOCK &&
+       m.r==VK_COMPONENT_SWIZZLE_ONE && m.g==VK_COMPONENT_SWIZZLE_ONE &&
+       m.b==VK_COMPONENT_SWIZZLE_ONE && m.a==VK_COMPONENT_SWIZZLE_R) {
+        unsigned idx=im->v95_atlas-1;
+        if(g_v95[idx].view) {
+            if(!atomic_exchange_explicit(&g_v95[idx].selected,1,memory_order_relaxed))
+                VLOG("V100 BC4 R8: selected sampled array view serial %llu %ux1024 -> %ux%u (139 -> 9, ONE ONE ONE R)",(unsigned long long)im->serial,g_v95[idx].width,g_v95[idx].width*g_v95[idx].scale,1024*g_v95[idx].scale);
+            if(actual) *actual=VK_FORMAT_R8_UNORM;
+            return g_v95[idx].view;
+        }
+    }
     return image_view(im, ovr ? ovr : e->img || storage ? f.vk : f.view, vt, asp, l0, nl, a0, na, storage ? NULL : &m, strict, actual);   // PEANUTS
 }
 
