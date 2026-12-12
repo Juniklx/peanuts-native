@@ -1,0 +1,39 @@
+package dev.nxnative.android;
+import java.io.File;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+public final class BotwDefaultsTest {
+    static void check(boolean ok){if(!ok)throw new AssertionError();}
+    static HashMap<String,String> map(List<String> lines){
+        HashMap<String,String> m=new HashMap<>();
+        for(String line:lines){int i=line.indexOf('=');m.put(line.substring(0,i),line.substring(i+1));}
+        return m;
+    }
+    public static void main(String[] args)throws Exception{
+        ArrayList<String> env=new ArrayList<>();
+        BotwDefaults.add("other",env);check(env.isEmpty());
+        BotwDefaults.add("01007ef00011e000",env);
+        HashMap<String,String> m=map(env);
+        check(m.size()==env.size());
+        for(String key:new String[]{"DM_VK_UI_FIX_V89","DM_VK_BC4_R8_V95","DM_VK_UI_ATLAS_2X_V96","DM_VK_UI_ATLAS_SECONDARY_V100","DM_LSFG_INPUT_COPY","DM_LSFG_PAIR_BARRIERS","DM_LSFG_REUSE_MOTION_SEED","DM_LSFG_SKIP_UNUSED_BETA"})
+            check("1".equals(m.get(key)));
+        for(String key:new String[]{"DM_LSFG_OCCLUSION","DM_LSFG_CAPTURE_PAD","DM_LSFG_OCCLUSION_AB","DM_LSFG_ADAPTIVE_60","DM_LSFG_GENERATE_BARRIER"})
+            check("0".equals(m.get(key)));
+        for(String key:new String[]{"DM_LSFG","DM_LSFG_MULT","DM_LSFG_FLOW","DM_LSFG_TARGET","DM_FPS_LIMIT","DM_RES_SCALE","DM_PRESENT_HZ","DM_VSYNC_HZ"})
+            check(!m.containsKey(key));
+        env.add("DM_VK_UI_FIX_V89=0");check("0".equals(map(env).get("DM_VK_UI_FIX_V89")));
+        File dir=Files.createTempDirectory("botw-defaults").toFile();
+        try{
+            env.clear();BotwDefaults.firmware("01007EF00011E000",dir,env);check(env.isEmpty());
+            File font=new File(dir,"firmware/fonts/standard.ttf");
+            check(font.getParentFile().mkdirs());Files.write(font.toPath(),new byte[]{1});
+            BotwDefaults.firmware("other",dir,env);check(env.isEmpty());
+            BotwDefaults.firmware("01007EF00011E000",dir,env);
+            check(env.size()==1 && font.getPath().equals(map(env).get("DM_SHARED_FONT")));
+            Files.delete(font.toPath());Files.delete(font.getParentFile().toPath());Files.delete(font.getParentFile().getParentFile().toPath());
+        }finally{Files.deleteIfExists(dir.toPath());}
+        System.out.println("FG-V20.2 BOTW defaults, scope, override and optional firmware tests passed");
+    }
+}
