@@ -28,25 +28,33 @@ static char g_reason[256] = "off";
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER;
 static void reason(const char *fmt, const char *a) { pthread_mutex_lock(&g_rmu); snprintf(g_reason, sizeof g_reason, fmt, a); pthread_mutex_unlock(&g_rmu); }
 
+// Serialize the slow first read against the explicit startup/menu setter.
+// The normal per-frame path still returns without taking a mutex.
+static pthread_mutex_t g_fg_settings_mu = PTHREAD_MUTEX_INITIALIZER;
 static void settings_init(void) {
-    int exp = -1;
     if (atomic_load(&g_on) != -1) return;
-    const char *e;
-    if ((e = getenv("DM_LSFG_MULT"))) atomic_store(&g_mult, atoi(e));
-    if ((e = getenv("DM_LSFG_TARGET"))) atomic_store(&g_target, atoi(e));
-    if ((e = getenv("DM_LSFG_FLOW"))) atomic_store(&g_flow, atoi(e));
-    e = getenv("DM_LSFG");
-    atomic_compare_exchange_strong(&g_on, &exp, e && atoi(e) ? 1 : 0);
+    pthread_mutex_lock(&g_fg_settings_mu);
+    if (atomic_load(&g_on) == -1) {
+        const char *e;
+        if ((e = getenv("DM_LSFG_MULT"))) atomic_store(&g_mult, atoi(e));
+        if ((e = getenv("DM_LSFG_TARGET"))) atomic_store(&g_target, atoi(e));
+        if ((e = getenv("DM_LSFG_FLOW"))) atomic_store(&g_flow, atoi(e));
+        e = getenv("DM_LSFG");
+        atomic_store(&g_on, e && atoi(e) ? 1 : 0);
+    }
+    pthread_mutex_unlock(&g_fg_settings_mu);
 }
 
 // PEANUTS: let window display policy observe initialized requested FG state independently of rendering warm-up.
 int nxhost_framegen_enabled(void) { settings_init(); return atomic_load(&g_on) > 0; }
 
 void nxhost_framegen_set(int on, int multiplier, int target_rate, int flow_pct) {
+    pthread_mutex_lock(&g_fg_settings_mu);
     atomic_store(&g_mult, multiplier < 2 ? 2 : multiplier > 4 ? 4 : multiplier);
     atomic_store(&g_target, target_rate < 0 ? 0 : target_rate);
     atomic_store(&g_flow, flow_pct <= 0 ? 0 : flow_pct < 25 ? 25 : flow_pct > 100 ? 100 : flow_pct);
     atomic_store(&g_on, on ? 1 : 0);
+    pthread_mutex_unlock(&g_fg_settings_mu);
     VLOG("frame generation: %s, x%d, target %d fps, flow %d%%", on ? "on" : "off", atomic_load(&g_mult), atomic_load(&g_target), atomic_load(&g_flow));
 }
 
