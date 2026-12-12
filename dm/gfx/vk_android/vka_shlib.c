@@ -1,5 +1,6 @@
 // The Vulkan shader library reader (vka_shlib.h). Every offset in the file is checked once at open, so lookups afterwards index the tables without further checks
 #include "vka_shlib.h"
+#include "vka_ui_fix_v89.h"
 #include "vka_abi_compat.h"
 #include <fcntl.h>
 #include <stdarg.h>
@@ -156,6 +157,12 @@ uint32_t *vka_shlib_spirv(const vka_shlib *L, const dmsh_vk_module *m, size_t *n
     }
     if (w[0] != 0x07230203u) { fail(err, errn, "not SPIR-V (first word %#x)", w[0]); free(w); return NULL; }
     size_t nb = m->size; w = spv_override(w, &nb);
+    // V89 legacy restore: manual overrides take priority, exact hashes only.
+    const char *manual = getenv("DM_VK_SPV_OVERRIDE");
+    const char *fix = getenv("DM_VK_UI_FIX_V89");
+    if (L->h && !memcmp(L->h->game, "01007EF00011E000", 16) &&
+        (!manual || !*manual) && (!fix || strcmp(fix, "0")))
+        w = v89_ui_fix(w, &nb);
     if (nbytes) *nbytes = nb;
     return w;
 }
