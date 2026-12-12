@@ -328,6 +328,22 @@ static void log_env(const char *k, const char *v) {
 // PEANUTS end
 
 // start(args, env, log path, cwd): args[0] is the program name (main.c reads args[1] as the pack folder), env is KEY=VALUE strings. 0 = started; the host runs on
+// FG-V20.3: readiness or display-state queries may have already cached LSFG
+// preferences. Commit the FINAL launch environment via the same native setter
+// used by the in-game menu, before publishing the window or starting the host.
+static void fg_start_settings(void) {
+    if (!nxhost_framegen_set) return;
+    const char *on = getenv("DM_LSFG"), *mult = getenv("DM_LSFG_MULT");
+    const char *target = getenv("DM_LSFG_TARGET"), *flow = getenv("DM_LSFG_FLOW");
+    int enabled = on && atoi(on) != 0;
+    int m = mult ? atoi(mult) : 2;
+    int t = target ? atoi(target) : 0;
+    int f = flow ? atoi(flow) : 75;
+    nxhost_framegen_set(enabled, m, t, f);
+    fprintf(stderr, "[nxlaunch] FG-V20.3 startup: requested %d, multiplier %d, target %d, flow %d%% (final environment)\n",
+            enabled, m, t, f);
+}
+
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclass cls, jobjectArray args, jobjectArray envs, jstring log, jstring cwd) {
     (void)cls;
     if (atomic_exchange(&g_started, 1)) return -1;
@@ -343,6 +359,7 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclas
         if (eq) { *eq = 0; setenv(kv, eq + 1, 1); log_env(kv, eq + 1); }   // PEANUTS: log_env, no device address in the run log
         free(kv);
     }
+    fg_start_settings();
     pthread_mutex_lock(&g_win_mu);
     g_win_ready = 1;
     if (g_window && nxhost_set_window) nxhost_set_window(g_window);
