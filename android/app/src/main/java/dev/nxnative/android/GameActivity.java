@@ -677,6 +677,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         return p != null ? p.fpsRestart(fpsModeAtStart, onScreen(selected)) : (selected == FrameRateCaps.GAME_OWNED) != gameOwnedAtStart;
     }
     private String settingsEnv(String id, Pack pack, List<String> env) {   // PEANUTS: pass the pack build for FPSLocker selection
+        BotwDefaults.add(id, env); // FG-V20.2: title-specific defaults before settings and overrides
         // Game resolution: the game's own setting, else the main screen's: the window size the host gives the game (window_fn), or the graphics scale and operation
         // mode that give that size (graphics_scale rows), as its profile says (Profile.resolutionEnv); nothing for a game with neither
         Profile prof = Profile.of(id);
@@ -1073,6 +1074,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 GameFonts.place(new File(getFilesDir(), "fonts"), GameFonts.EXT, Streams.readAll(fin));   // PEANUTS: Android 12 (Streams: the same call from API 33)
             } catch (java.io.FileNotFoundException e) {   // an APK built without fontTools: the host's [YELLOW] line says so
             } catch (IOException e) { unknownNotes.add("[nxlaunch] the button-icon font is not placed (" + e.getMessage() + "): button icons in game text draw as '?'"); }
+            BotwDefaults.firmware(id, getFilesDir(), env);
             String gpuNote = settingsEnv(id, pack, env);   // PEANUTS: pass the pack build for FPSLocker selection
             cheatsMerged = false;   // PEANUTS: decided anew at each start (this screen's object may start a game again)
             File modHome = dev.peanuts.build.NspDirect.gameHome(game);   // PEANUTS: mods beside direct/, .nup, or inside folder dump
@@ -1185,6 +1187,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             for (String n : versionNotes(game, pack, id)) Native.note(n);   // PEANUTS: game versions, the pack's maker, each DLC's title ID and version (RunVersions)
             if (readinessEnv > 0) Native.note("[nxlaunch] readiness check: ran with the game's " + readinessEnv + " environment lines (all but the paths), set before the GPU driver's first device");
             for (String n : unknownNotes) Native.note(n);
+            if (BotwDefaults.applies(id)) Native.note("[nxlaunch] FG-V20.2 BOTW native profile: legacy UI, atlas 2x and stable FG optimizations enabled by default; explicit settings/overrides take priority");
             for (String n : quietNotes) Native.note(n);   // PEANUTS
             { String t = dev.peanuts.smooth.DevView.startToast(this, unknownNotes); if (t != null) android.widget.Toast.makeText(this, t.replace("[RED] ", ""), android.widget.Toast.LENGTH_LONG).show(); }   // PEANUTS: Developer view off: a switch nothing reads goes to the log only
             if (!refused.isEmpty()) {
