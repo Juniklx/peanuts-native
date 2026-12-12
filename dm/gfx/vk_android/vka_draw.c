@@ -24,6 +24,7 @@ static void fbl_pass_begin(void);   // PEANUTS: feedback loops (below, beside DY
 #include "vka_bindprog.h"   // PEANUTS: the stages a BindProgram record replaces (vka_state_op)
 #include "vka_csalias.h"   // PEANUTS: cross-format compute storage image aliasing
 #include "vka_dloop.h"   // PEANUTS: depth feedback loop keep-pass decision
+#include "vka_desc_fast_v21.h"
 #include <math.h>
 #include <stdio.h>
 #include <stddef.h>
@@ -32,6 +33,13 @@ static void fbl_pass_begin(void);   // PEANUTS: feedback loops (below, beside DY
 #include <string.h>
 
 static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_filter = 1, g_pass_keep = 1, g_vb_filter = 1;   // g_prof: this draw is timed (vka_draw)
+// FG-V21: restore legacy draw hot-path gates without reverting modern resource resolution.
+static int g_stage_fast, g_stage_hot_v105, g_draw_env_snapshot;
+static unsigned g_stage_diag; // sticky diagnostic presence, like the legacy selectors
+static int g_draw_push_dedup, g_draw_push_delta, g_draw_tex_retype, g_draw_texu_elem;
+static int draw_delta_default(void) {
+    return V.driver_id == VK_DRIVER_ID_MESA_TURNIP || V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY;
+}
 static int g_prof_all, g_prof_every;   // DM_VK_PROF: every draw timed; the pace line's sample (DM_VK_PACE_PROF): one draw in g_prof_every
 static int g_vin_skip = 1;             // DM_VK_VIN_SKIP (vin_build_kept)
 static int g_inst_on;   // DM_VK_INSTANCE (the instanced runs below)
@@ -176,6 +184,21 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     rp_miss_reset();
     { void vka_mem_rec_thread(void); vka_mem_rec_thread(); }   // the address lookups' cache outside TLS for the recording thread (vka_mem.c)
     drv_memo_reset();   // the last submission's scratch spans go with its fence
+    g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
+    g_stage_hot_v105 = VKA_ENV("DM_VK_STAGE_HOT_V105", 0) != 0;
+    g_draw_env_snapshot = VKA_ENV("DM_VK_DRAW_ENV_SNAPSHOT", 0) != 0;
+    if (getenv("DM_VK_SB_PEEK")) g_stage_diag |= 1;
+    if (getenv("DM_VK_UB_PEEK")) g_stage_diag |= 2;
+    if (getenv("DM_VK_TEX_PEEK")) g_stage_diag |= 4;
+    if (g_draw_env_snapshot) {
+        g_draw_push_dedup = VKA_ENV("DM_VK_PUSH_DEDUP", 1);
+        g_draw_push_delta = VKA_ENV("DM_VK_PUSH_DELTA", draw_delta_default());
+        g_draw_tex_retype = VKA_ENV("DM_VK_TEX_RETYPE", 1);
+        g_draw_texu_elem = VKA_ENV("DM_VK_TEXU_ELEM", 1);
+    }
+    { static int prev = -1; int mode = g_stage_fast | (g_stage_hot_v105 << 1) | (g_draw_env_snapshot << 2);
+      if (mode != prev) { VLOG("FG-V21 descriptors: Stage Fast %d, UBO Hot %d, Env Snapshot %d; base fused push retained",
+          g_stage_fast, g_stage_hot_v105, g_draw_env_snapshot); prev = mode; } }
     tbc_reset();   // PEANUTS: so do the copies of read-only texel buffers (tbuf_view)
     g_prof_all = VKA_ENV("DM_VK_PROF", 0) != 0; g_prof = g_prof_all; g_prof_every = VKA_ENV("DM_VK_PACE_LOG", 5000) > 0 ? VKA_ENV("DM_VK_PACE_PROF", 16) : 0; g_dyn_filter = VKA_ENV("DM_VK_DYN_FILTER", !V.qcom_old); g_pass_keep = VKA_ENV("DM_VK_PASS_KEEP", 1); g_vb_filter = VKA_ENV("DM_VK_VB_FILTER", 1); g_inst_on = VKA_ENV("DM_VK_INSTANCE", 0);   // live: from this submission; PEANUTS(upstream-candidate): !V.qcom_old
     g_vin_skip = VKA_ENV("DM_VK_VIN_SKIP", 1);
@@ -1089,7 +1112,7 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
         mi = vka_ub_memo_put(&UB.q, addr, sz, oth); UB.m_span[mi] = s;
         *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz}; return 1;
     }
-    if (run && !(o % V.ub_align) && !(addr % V.ub_align)) { *bi = (VkDescriptorBufferInfo){b, o, run}; return 1; }
+    if (run && (g_stage_fast ? v21_aligned(addr, o, V.ub_align) : !(o % V.ub_align) && !(addr % V.ub_align))) { *bi = (VkDescriptorBufferInfo){b, o, run}; return 1; }
     vka_span s; if (!vka_scratch(size, V.ub_align, &s)) return 0;
     if (!cpu_read(addr, s.ptr, size)) { memset(s.ptr, 0, size); VRED_ONCE("uniform buffer at %#llx is not readable: it reads zeros", (unsigned long long)addr); }
     else if (run) VRED_ONCE("uniform buffer at %#llx is not %llu-byte aligned: bound as a copy of the CPU's bytes", (unsigned long long)addr, (unsigned long long)V.ub_align);
@@ -1746,12 +1769,25 @@ static int csa_find(uint16_t binding, uint16_t elem, VkImageView *v, VkFormat *f
 // PEANUTS end
 static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const vka_res *r, int n, int pool, c0_at *c0) {
     int tbuf_gw = vka_tex_gw_tbuf_pending(0, UINT64_MAX);   // PEANUTS(upstream-candidate)
+    const unsigned diag = g_stage_fast ? g_stage_diag : 7u;
     for (int i = 0; i < n; i++) {
         if (g_w.n == VKA_DESC_MAX) { VRED_ONCE("more than %d descriptors in one draw", (int)VKA_DESC_MAX); return 0; }   // PEANUTS: VKA_DESC_MAX
         uint32_t k = g_w.n;
         VkWriteDescriptorSet *w = &g_w.w[k]; VkDescriptorBufferInfo *bi = &g_w.bi[k]; VkDescriptorImageInfo *ii = &g_w.ii[k];
         g_w.ad[k] = r[i].what == VKA_R_BUF ? r[i].addr : 0; g_w.dim[k] = r[i].dim;
         *w = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = r[i].binding, .dstArrayElement = r[i].elem, .descriptorCount = 1, .descriptorType = (VkDescriptorType)r[i].desc};
+        // Same UBO resolver and fallback as the generic case, only when no
+        // buffer observation is requested or outstanding.
+        if (g_stage_hot_v105 && !(diag & 3u) &&
+            !atomic_load_explicit(&g_nsbw, memory_order_relaxed) &&
+            r[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && r[i].what == VKA_R_BUF) {
+            if (!ubo_desc(r[i].addr, r[i].size, bi))
+                *bi = V.null_desc ? (VkDescriptorBufferInfo){VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}
+                                 : (VkDescriptorBufferInfo){g_zero.buf, g_zero.off, 65536};
+            w->pBufferInfo = bi;
+            g_w.n++;
+            continue;
+        }
         int ok = 1;
         switch (r[i].desc) {
         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
@@ -1765,9 +1801,11 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     // of vka_tex_gw_tbuf_pending) and move buffer textures off the CPU's copy. DM_VK_SB_GW=0 / 1 overrides the profile both ways
                     if (vka_tbuf_sb_tb(r[i].size, VKA_ENV("DM_VK_SB_GW", DM_GAME_SB_GW))) vka_tex_gw_tbuf(r[i].addr, bi->range); else vka_tex_gw_opaque(r[i].addr, bi->range);
                 }
-                if (ok && storage) sb_peek_note(sh->key, st, &r[i]);
-                if (ok && !storage) ub_peek_note(sh->key, st, &r[i]);
-                if (ok) sb_watch_use(sh->key, st, &r[i], storage, bi);
+                if (ok && storage && (diag & 1u)) sb_peek_note(sh->key, st, &r[i]);
+                if (ok && !storage && (diag & 2u)) ub_peek_note(sh->key, st, &r[i]);
+                // Preserve watches already established even if the selector is absent.
+                if (ok && ((diag & 1u) || atomic_load_explicit(&g_nsbw, memory_order_relaxed)))
+                    sb_watch_use(sh->key, st, &r[i], storage, bi);
                 break;
             case VKA_R_C1: if (sh->c1_len) *bi = (VkDescriptorBufferInfo){sh->c1.buf, sh->c1.off, (sh->c1_len + 15) & ~(VkDeviceSize)15}; else ok = 0; break;
             case VKA_R_SUPPORT:
@@ -1824,7 +1862,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                          || (idecl_fallback(sh, r[i].binding, tid, (VkFormat)vkid_find(&sh->idecl, r[i].binding)), 0))) {}   // PEANUTS: in the format the shader declares (vka_imgdecl.h); no such view: the texture's own view below
                 else if (tid) v = vka_tex_id_view_samp_rec(tid, storage ? 0 : r[i].sid, g_cb, r[i].dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &fmt);   // (a shader image only read: not a GPU write)   // PEANUTS(upstream-candidate): with the binding's sampler (vka_tex.c fb_view_levels); PEANUTS: report the final view format
                 if (tid && v) class_note(sh, st, &r[i], tid, storage);
-                if (tid) tex_peek(sh->key, st, &r[i], v, storage);
+                if (tid && (diag & 4u)) tex_peek(sh->key, st, &r[i], v, storage);
                 if (tid && g_rtl_pass && rtl_room()) {   // PEANUTS: DM_VK_RT_LOG: each draw's textures, in order with its draw lines (the tex peek line is logged once per texture)
                     char why[400], sw[300]; void vka_samp_peek(int id, char *out, size_t n); vka_tex_id_peek(r[i].tid, why, sizeof why); vka_samp_peek(r[i].sid, sw, sizeof sw);
                     VLOG("rt log draw %u texture (logged at descriptor update; the draw line that follows is this draw unless it was cut): shader %016llx stage %d binding %u texture ID %d sampler ID %d (%s) view %s: %s",
@@ -1870,7 +1908,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
 static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE]; char why[VKA_NSTAGE][200]; vka_res r[VKA_NSTAGE][VKA_DESC_MAX]; } g_wk;   // PEANUTS: VKA_DESC_MAX
 static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     uint64_t t0_ = g_prof ? cntvct() : 0;
-    vka_texu_elem = VKA_ENV("DM_VK_TEXU_ELEM", 1);   // see vka_bind.h (live, A/B)
+    vka_texu_elem = g_draw_env_snapshot ? g_draw_texu_elem : VKA_ENV("DM_VK_TEXU_ELEM", 1);   // see vka_bind.h (live, A/B)
     if (vka_rs_on()) memset(g_rsx, 0, sizeof g_rsx);   // PEANUTS: (rs_fetch_fix sets it for the walk's draw or dispatch)
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0; if (!s) continue;
@@ -1923,7 +1961,7 @@ static void cs_img_alias_prep(const vka_shader *cs) {
 // retyped (vka_shader_tex_module, vka_pso.c pstate_fill) and their records ask for views of the integer class. From the walk (walk_all, just before); a stage whose module
 // the rewrite refuses keeps the class twins. DM_VK_TEX_RETYPE=0 (live): never, as before
 static void tex_masks(vka_shader *const sh[VKA_NSTAGE], uint64_t tu[5], uint64_t ts[5]) {
-    if (!VKA_ENV("DM_VK_TEX_RETYPE", 1)) return;
+    if (!(g_draw_env_snapshot ? g_draw_tex_retype : VKA_ENV("DM_VK_TEX_RETYPE", 1))) return;
     static const int st_of[] = {0, 1, 2, 3, 4, 6, 7};
     for (size_t j = 0; j < sizeof st_of / sizeof *st_of; j++) {
         int st = st_of[j]; vka_shader *s = sh[st]; if (!s) continue;
@@ -1969,8 +2007,8 @@ static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
     // PEANUTS begin: single-pass push descriptor dedup and delta comparison (upstream-candidate)
     int c = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
     size_t need = 2 + (size_t)g_w.n * 4;
-    int dedup = VKA_ENV("DM_VK_PUSH_DEDUP", 1);
-    int delta = VKA_ENV("DM_VK_PUSH_DELTA", V.driver_id == VK_DRIVER_ID_MESA_TURNIP || V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY);
+    int dedup = g_draw_env_snapshot ? g_draw_push_dedup : VKA_ENV("DM_VK_PUSH_DEDUP", 1);
+    int delta = g_draw_env_snapshot ? g_draw_push_delta : VKA_ENV("DM_VK_PUSH_DELTA", draw_delta_default());
     // Single-pass fast path when layout and descriptor count match the previous push: compare and update g_pd[c].w in place.
     if (g_pd[c].n == need && g_pd[c].w[0] == (uint64_t)layout && g_pd[c].w[1] == g_w.n) {
         int same_meta = 1;
