@@ -17,11 +17,11 @@ public final class BotwDefaultsTest {
         BotwDefaults.add("01007ef00011e000",env);
         HashMap<String,String> m=map(env);
         check(m.size()==env.size());
-        for(String key:new String[]{"DM_VK_BOTW_TRACE_V29","DM_VK_BOTW_REUSE_V28","DM_VK_BOTW_HALF_V27","DM_VK_FG_CLOCK_V24","DM_VK_FG_IMG_TRACE","DM_VK_POOL_BIND_MEMO","DM_VK_WALK_SIMPLE","DM_VK_STAGE_FAST","DM_VK_STAGE_HOT_V105","DM_VK_DRAW_ENV_SNAPSHOT","DM_VK_PSO_KEY_FAST","DM_VK_UI_FIX_V89","DM_VK_BC4_R8_V95","DM_VK_UI_ATLAS_2X_V96","DM_VK_UI_ATLAS_SECONDARY_V100","DM_LSFG_INPUT_COPY","DM_LSFG_PAIR_BARRIERS","DM_LSFG_REUSE_MOTION_SEED","DM_LSFG_SKIP_UNUSED_BETA"})
+        for(String key:new String[]{"DM_BOTW_FIXED_V30","DM_VK_BOTW_TRACE_V29","DM_VK_BOTW_REUSE_V28","DM_VK_BOTW_HALF_V27","DM_VK_FG_CLOCK_V24","DM_VK_FG_IMG_TRACE","DM_VK_POOL_BIND_MEMO","DM_VK_WALK_SIMPLE","DM_VK_STAGE_FAST","DM_VK_STAGE_HOT_V105","DM_VK_DRAW_ENV_SNAPSHOT","DM_VK_PSO_KEY_FAST","DM_VK_UI_FIX_V89","DM_VK_BC4_R8_V95","DM_VK_UI_ATLAS_2X_V96","DM_VK_UI_ATLAS_SECONDARY_V100","DM_LSFG_INPUT_COPY","DM_LSFG_PAIR_BARRIERS","DM_LSFG_REUSE_MOTION_SEED","DM_LSFG_SKIP_UNUSED_BETA"})
             check("1".equals(m.get(key)));
         for(String key:new String[]{"DM_LSFG_OCCLUSION","DM_LSFG_CAPTURE_PAD","DM_LSFG_OCCLUSION_AB","DM_LSFG_ADAPTIVE_60","DM_LSFG_GENERATE_BARRIER"})
             check("0".equals(m.get(key)));
-        for(String key:new String[]{"DM_LSFG","DM_LSFG_MULT","DM_LSFG_FLOW","DM_LSFG_TARGET","DM_FPS_LIMIT","DM_RES_SCALE","DM_PRESENT_HZ","DM_VSYNC_HZ"})
+        for(String key:new String[]{"DM_LSFG","DM_LSFG_MULT","DM_LSFG_FLOW","DM_LSFG_TARGET","DM_FPS_LIMIT","DM_RENDER_SCALE","DM_RES_SCALE","DM_PRESENT_HZ","DM_VSYNC_HZ"})
             check(!m.containsKey(key));
         check("4".equals(m.get("DM_VK_PSO_RECENT")));
         env.add("DM_VK_POOL_BIND_MEMO=0");env.add("DM_VK_WALK_SIMPLE=0");
@@ -33,6 +33,7 @@ public final class BotwDefaultsTest {
         env.add("DM_VK_BOTW_REUSE_V28=0");check("0".equals(map(env).get("DM_VK_BOTW_REUSE_V28")));
         check("1".equals(m.get("DM_VK_BOTW_HALF_V27")));
         env.add("DM_VK_BOTW_TRACE_V29=0");check("0".equals(map(env).get("DM_VK_BOTW_TRACE_V29")));
+        env.add("DM_BOTW_FIXED_V30=0");check("0".equals(map(env).get("DM_BOTW_FIXED_V30")));
         File dir=Files.createTempDirectory("botw-defaults").toFile();
         try{
             env.clear();BotwDefaults.firmware("01007EF00011E000",dir,env);check(env.isEmpty());
