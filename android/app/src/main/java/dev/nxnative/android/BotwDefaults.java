@@ -60,6 +60,8 @@ final class BotwDefaults {
     }
     private static void path(List<String> env, String key, File file, boolean directory) {
         if (directory ? !file.isDirectory() : !file.isFile() || file.length()==0) return;
+        // 0.2.1 provides common firmware paths first. Supply only missing BOTW fallbacks.
+        for (String line : env) if (line.startsWith(key+"=")) return;
         env.add(key+"="+file.getPath());
     }
 }

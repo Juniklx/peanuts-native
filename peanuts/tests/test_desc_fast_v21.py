@@ -11,7 +11,7 @@ assert 'VK_DRIVER_ID_MESA_TURNIP || V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIE
 assert 'g_stage_hot_v105 && !(diag & 3u)' in s
 assert '!atomic_load_explicit(&g_nsbw, memory_order_relaxed)' in s
 assert 'if (ok && ((diag & 1u) || atomic_load_explicit(&g_nsbw, memory_order_relaxed)))' in s
-assert 'vka_tbuf_sb_tb(r[i].size, VKA_ENV("DM_VK_SB_GW", DM_GAME_SB_GW))' in s
+assert 'vka_tbuf_sb_tb(r[i].size, VKA_ENV("DM_VK_SB_GW", 1))' in s
 assert 'vka_tex_gw_tbuf_pending(0, UINT64_MAX)' in s
 assert 'g_stage_fast ? v21_aligned(addr, o, V.ub_align)' in s
 # Direct UBO specialization must use the exact existing resolver and fallback.
