@@ -8,11 +8,11 @@ static void drs29_pass(vka_img *const *im, const uint32_t *lv, int forced) {
         return;
     }
     vk29_event e;
-    if (vk29_begin(&trace,vka_frame(),&e)) {
+    if (vk29_begin(&trace,vka_frame(),&e,vka_rs_q)) {
         vk29_result a=e.result;
-        VLOG("FG-V29 DRS: %s frame %llu q=%u guest=%ux%u scene=%ux%u half=%ux%u since=%llu measured=%u changes=%u missing_scene=%u forced=%u",
+        VLOG("FG-V29 DRS: %s frame %llu q=%u guest=%ux%u scene=%ux%u half=%ux%u since=%llu measured=%u changes=%u missing_scene=%u forced=%u native=%u scaled=%u other=%u",
              e.summary ? "window" : "event", (unsigned long long)e.frame, (unsigned)vka_rs_q,
-             a.guest,a.guest*9/16,a.w,a.h,a.hw,a.hh,(unsigned long long)e.first,e.seen,e.changes,e.absent,e.forced);
+             a.guest,a.guest*9/16,a.w,a.h,a.hw,a.hh,(unsigned long long)e.first,e.seen,e.changes,e.absent,e.forced,e.native,e.scaled,e.other);
     }
     const vka_img *z=im[8];
     if (z && !lv[8] && vk29_main(z->d.width,z->d.height)) {

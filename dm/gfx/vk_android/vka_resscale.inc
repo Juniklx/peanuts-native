@@ -7,6 +7,9 @@
 // texture's; and the translated shaders already carry Ryujinx's own resolution scale code, read from the support buffer (render_scale[0] divides gl_FragCoord.xy;
 // render_scale[1 + i] scales the integer coordinates of a fetch from a plain 2D texture and unscales its size query), which the replay only had filled with 1.0.
 //
+// FG-V31: the specific BOTW mixed-depth fallback can expire. The conversion,
+// normal eligibility tests and permanent exclusions for other reasons remain.
+//
 // Which images: only one the GPU fills (content ST_ZERO, never uploaded from the storage), a plain 2D texture with one level, one layer and one sample, of a colour   // PEANUTS: #734
 // format the device can blit (float, normalized or integer: an integer one is blitted nearest, #703) or a depth format, with none of the linear, image (shader storage), sparse or video flags, and not a power-of-two
 // square (shadow maps, cube faces, bakes: scaling those costs memory for nothing on screen; DM_RES_SCALE_POT=1 takes them too). It is scaled at its first use as a
@@ -40,6 +43,13 @@ static int rs_blit_ok(VkFormat f) { VkFormatFeatureFlags ff = feats(f); return (
 // The device's start (vka_dev.c vka_init_once, once V.pd is there): the factor, and which depth formats can be blitted, said in every run so the first log of a device
 #include "vka_botw_half_v27.h"
 static int g_botw_half_v27;
+#include "vka_recover31.h"
+static int g_botw_recover31;
+static vk31_state g_retry31; // g_tmu
+static unsigned rs31_shape(const vka_img *im) {
+    if (im->d.target!=NVN_TEXTURE_TARGET_2D || im->layers!=1 || im->levels!=1 || im->samples!=1) return 0;
+    return vk31_shape(im->d.width,im->d.height,im->f.vk,im->d.flags);
+}
 // A title-specific exception for 2D array attachments only. The original
 // eligibility rules still apply to plain 2D and all non-shape constraints.
 static int rs_shape_ok(const vka_img *im) {
@@ -65,6 +75,8 @@ void vka_rs_init(void) {
     VLOG("res scale: depth and stencil formats of this device: %s (a scaled depth target keeps its content across a change of scale only with a blit)", b);
     const char *e = getenv("DM_RES_SCALE"); uint32_t q = vkrs_parse(e);
     if (e && *e && q == VKRS_ONE && strtod(e, NULL) != 1.0) VRED("res scale: DM_RES_SCALE=%s is not one of 0.5, 0.75, 1, 1.25, 1.5, 2: off", e);
+    g_botw_recover31 = vk31_enabled(getenv("DM_VK_BOTW_RECOVER_V31"),getenv("DM_BOTW_FIXED_V30"),getenv("DM_RENDER_SCALE"),q);
+    if (g_botw_recover31) VLOG("FG-V31 recovery: armed q=%u",q);
     g_botw_half_v27 = vk27_enabled(getenv("DM_VK_BOTW_HALF_V27"), q);
     if (g_botw_half_v27) VLOG("FG-V27 half: BOTW array candidates enabled at q=%u", q);
     if (q == VKRS_ONE) return;
@@ -87,16 +99,18 @@ static int rs_can_locked(vka_img *im) {
     else if (vkrs_deny_find(&g_rs_deny, (uint32_t)d->width, (uint32_t)d->height, (uint32_t)im->f.vk, (uint32_t)d->flags) >= 0) no = 1;
     if (!no && (im->usage & VK_IMAGE_USAGE_STORAGE_BIT)) no = 1;   // (remade with storage use since: a shader writes it in the texture's pixels; every swap keeps the use, so it is not asked again either)
     if (no) { im->rs_no = 1; return 0; }   // (none of these changes for an image; a shape denied later is found at the next question)
+    if (g_botw_recover31 && g_retry31.mask && vk31_blocked(&g_retry31,vka_frame(),rs31_shape(im))) return 0;
     return 1;
 }
-static void rs_event(const vka_img *im, int up, int why, uint32_t ow, uint32_t oh, const char *content) {
+static void rs_event(const vka_img *im, int up, int why, uint32_t ow, uint32_t oh, const char *content, int temporary) {
     uint64_t *n = up ? &vka_rs_st.up : &vka_rs_st.down[why];
     if ((*n)++ >= 16) return;
     char key[40] = ""; if (!up && why == RS_WHY_FETCH_MIX && vka_rs_st.ctx_key) snprintf(key, sizeof key, ", shader %016llx", (unsigned long long)vka_rs_st.ctx_key);
     if (up) VLOG("res scale: up: texture serial %llu %ux%u NVN format %#x (VkFormat %d) flags %#x: image %ux%u -> %ux%u, %.1f MiB, %s (frame %llu)", (unsigned long long)im->serial, im->d.width, im->d.height,
                  im->d.format, im->f.vk, im->d.flags, ow, oh, im->w, im->h, im->bytes / 1048576.0, content, (unsigned long long)vka_frame());
-    else VLOG("res scale: down (%s): texture serial %llu %ux%u NVN format %#x (VkFormat %d) flags %#x: %s%s; image %ux%u -> %ux%u, %s; its shape stays at 1x from now on (frame %llu)", g_rs_short[why],
-              (unsigned long long)im->serial, im->d.width, im->d.height, im->d.format, im->f.vk, im->d.flags, g_rs_why[why], key, ow, oh, im->w, im->h, content, (unsigned long long)vka_frame());
+    else VLOG("res scale: down (%s): texture serial %llu %ux%u NVN format %#x (VkFormat %d) flags %#x: %s%s; image %ux%u -> %ux%u, %s; %s (frame %llu)", g_rs_short[why],
+              (unsigned long long)im->serial, im->d.width, im->d.height, im->d.format, im->f.vk, im->d.flags, g_rs_why[why], key, ow, oh, im->w, im->h, content,
+              temporary ? "temporary BOTW fallback" : "its shape stays at 1x from now on", (unsigned long long)vka_frame());
 }
 // The image made again at the other scale (up: scaled; else 1x, why = RS_WHY_*), its content kept, swapped in place. self: the holds the caller itself has on im
 // (id_view's). Caller holds g_tmu; no render pass may be open in cb. 1 = done (or it is at that scale already), 0 = not, and not later either (up: it cannot be
@@ -153,7 +167,15 @@ static int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int s
     if (locked) pthread_mutex_unlock(&vka_rs_mu);
     atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);   // views of the old image are gone with it: the recording memo and the pool slots that name the image are made again
     redirty_ids(im);
-    if (!up) { int r = vkrs_deny_add(&g_rs_deny, (uint32_t)im->d.width, (uint32_t)im->d.height, (uint32_t)im->f.vk, (uint32_t)im->d.flags, (uint8_t)why); im->rs_no = 1;
+    int temporary = 0;
+    if (g_botw_recover31 && !up && (why == RS_WHY_FETCH_MIX || why == RS_WHY_PASS_MIX)) {
+        uint64_t frame = vka_frame();
+        temporary = vk31_down(&g_retry31,frame,rs31_shape(im),why==RS_WHY_FETCH_MIX,
+                              why==RS_WHY_PASS_MIX,vka_rs_st.ctx_key,rs_blit_ok(im->f.vk));
+        if (temporary && why == RS_WHY_FETCH_MIX)
+            VLOG("FG-V31 recovery: mixed depth frame=%llu retry_after=%u frames", (unsigned long long)frame,g_retry31.delay);
+    }
+    if (!up && !temporary) { int r = vkrs_deny_add(&g_rs_deny, (uint32_t)im->d.width, (uint32_t)im->d.height, (uint32_t)im->f.vk, (uint32_t)im->d.flags, (uint8_t)why); im->rs_no = 1;
                if (r < 0 && !vka_rs_st.deny_full++) VRED("res scale: the table of shapes kept at 1x is full (%d): further shapes may change scale again and again", VKRS_DENY_MAX); }
     if (g_botw_half_v27 && im->d.target == NVN_TEXTURE_TARGET_2D_ARRAY) {
         static unsigned events[2];
@@ -162,7 +184,7 @@ static int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int s
                  up ? "up" : "down", (unsigned long long)im->serial, (int)im->f.vk,
                  (unsigned)im->layers, ow, oh, im->w, im->h);
     }
-    rs_event(im, up, why, ow, oh, content);
+    rs_event(im, up, why, ow, oh, content, temporary);
     return 1;
 }
 int vka_tex_rs_can(vka_img *im) { if (!im || im->rs_no) return 0;   // (rs_no is set on the recording thread only, which is the one asking, as rsc in vka_tex_rs_up: a target that cannot be scaled costs a pass no lock)

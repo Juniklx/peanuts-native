@@ -10,13 +10,13 @@ typedef struct {
     vk29_samples samples;
     vk29_result last;
     uint64_t frame, first;
-    uint32_t changes, events, seen, absent, forced;
+    uint32_t changes, events, seen, absent, forced, native, scaled, other;
     int active;
 } vk29_trace;
 typedef struct {
     uint64_t frame, first;
     vk29_result result;
-    uint32_t changes, absent, forced, seen;
+    uint32_t changes, absent, forced, seen, native, scaled, other;
     int summary;
 } vk29_event;
 
@@ -37,7 +37,7 @@ static inline vk29_result vk29_select(const vk29_samples *s) {
 }
 // Replay thread only. Finalize the preceding frame on the next pass opening.
 // At most four events plus one summary per 30 observed frames.
-static inline int vk29_begin(vk29_trace *t, uint64_t frame, vk29_event *e) {
+static inline int vk29_begin(vk29_trace *t, uint64_t frame, vk29_event *e, unsigned q) {
     if (!t->active || frame < t->frame) {
         *t=(vk29_trace){.frame=frame,.first=frame,.active=1};
         return 0;
@@ -48,17 +48,24 @@ static inline int vk29_begin(vk29_trace *t, uint64_t frame, vk29_event *e) {
     int change = valid && (r.guest!=t->last.guest || r.w!=t->last.w || r.h!=t->last.h ||
                            r.hw!=t->last.hw || r.hh!=t->last.hh);
     if (change && t->last.guest && r.guest!=t->last.guest) t->changes++;
-    if (valid) t->last=r;
+    if (valid) {
+        unsigned h=r.guest*9/16;
+        if (r.w==r.guest && r.h==h) t->native++;
+        else if (r.w==r.guest*q/4 && r.h==h*q/4) t->scaled++;
+        else t->other++;
+        t->last=r;
+    }
     else t->absent++;
     t->forced += r.fallback;
     int summary = ++t->seen == 30;
     int emit = summary || (change && t->events < 4);
     if (emit) {
-        *e=(vk29_event){t->frame, t->first, r, t->changes, t->absent, t->forced, t->seen, summary};
+        *e=(vk29_event){t->frame, t->first, r, t->changes, t->absent, t->forced, t->seen, t->native, t->scaled, t->other, summary};
         t->events++;
     }
     if (summary) {
         t->first=frame;
+        t->native=t->scaled=t->other=0;
         t->seen=t->changes=t->events=t->absent=t->forced=0;
     }
     t->samples=(vk29_samples){0};
