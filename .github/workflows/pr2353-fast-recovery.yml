@@ -15,7 +15,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/151152374095/logs" > "$RUNNER_TEMP/compile.log"
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/151152374095/logs" | sed -E 's/\x1B\[[0-9;]*[mK]//g' > "$RUNNER_TEMP/compile.log"
           grep -iE 'BUILD (SUCCESSFUL|FAILED)|^.{28,36}(diff --git|> |Caused by:|\* What went wrong:)|failure:|error:|fatal:|^.{28,36}FAILED:|[.]java:[0-9]+:|ninja: build stopped|CMake Error|Exception is:|Execution failed for task' "$RUNNER_TEMP/compile.log" | cut -c1-360 > "$RUNNER_TEMP/errors" || true
           head -50 "$RUNNER_TEMP/errors"
           tail -20 "$RUNNER_TEMP/errors"
