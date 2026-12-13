@@ -245,7 +245,7 @@ static vksoft_set g_soft_hard; static uint64_t g_soft_n, g_soft_bytes, g_soft_ma
 static int g_zwant;   // (under g_tmu) img_create_ may make a zero-shared image: vka_tex_get's new image whose content is ST_ZERO ("Zero-shared images" below)
 #include "vka_reuse28.h"
 static int rt28_enabled(void) {
-    return (vka_rs_q == 6 || vka_rs_q == 8) && VKA_ENV("DM_VK_BOTW_REUSE_V28", 0) == 1;
+    return vk29_scale(vka_rs_q) && VKA_ENV("DM_VK_BOTW_REUSE_V28", 0) == 1;
 }
 static int g_rswant;   // PEANUTS: (under g_tmu) img_create_ makes the image at DM_RES_SCALE times the texture's size (vka_resscale.inc rs_set_locked)
 

@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "vka_botw_scale29.h"
 
 // Idle, non-dedicated, offset-zero allocations only. Never cache a VkImage,
 // a view, a live zero-share, its contents or a reference to guest storage.
@@ -10,8 +11,7 @@ typedef struct { uint64_t handle, bytes, frame; uint32_t type; } vk28_slot;
 typedef struct { vk28_slot slots[VK28_N]; uint64_t bytes, limit, frame; int n; } vk28_pool;
 
 static inline int vk28_target(unsigned q, uint32_t w, uint32_t h, uint64_t size) {
-    return (q == 6 || q == 8) && w >= 1280 && w <= 1600 && w % 80 == 0 &&
-           h == w * 9 / 16 && size >= (4ull << 20) && size <= (24ull << 20);
+    return vk29_scale(q) && vk29_main(w,h) && size >= (4ull << 20) && size <= (24ull << 20);
 }
 static inline uint64_t vk28_remove(vk28_pool *p, int i) {
     vk28_slot e = p->slots[i];

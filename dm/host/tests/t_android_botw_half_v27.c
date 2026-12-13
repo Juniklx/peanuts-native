@@ -4,7 +4,7 @@
 
 int main(void) {
     for (unsigned q = 0; q <= 10; ++q) {
-        assert(vk27_enabled("1", q) == (q == 6 || q == 8));
+        assert(vk27_enabled("1", q) == (q == 5 || q == 6 || q == 8));
         assert(!vk27_enabled(NULL,q) && !vk27_enabled("0",q) && !vk27_enabled("10",q));
     }
     unsigned candidates = 0;

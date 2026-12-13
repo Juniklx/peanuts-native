@@ -7,7 +7,7 @@ int main(void) {
     assert(!vk28_put(&p,1,2,4*MB));
     for (unsigned q=0; q<=9; q++)
         for (unsigned w=1; w<4096; w++) {
-            int yes = (q==6 || q==8) && (w==1280 || w==1360 || w==1440 || w==1520 || w==1600);
+            int yes = (q==5 || q==6 || q==8) && (w==1280 || w==1360 || w==1440 || w==1520 || w==1600);
             assert(vk28_target(q,w,w*9/16,4*MB)==yes);
             assert(!vk28_target(q,w,w*9/16+1,6*MB));
         }

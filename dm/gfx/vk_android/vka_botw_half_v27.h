@@ -1,11 +1,12 @@
 #ifndef VKA_BOTW_HALF_V27_H
 #define VKA_BOTW_HALF_V27_H
 #include <stdint.h>
+#include "vka_botw_scale29.h"
 
 // Only relax the plain 2D shape rule. All content, usage, device, budget,
 // format and pass-coherence checks are still applied by the existing scaler.
 static inline int vk27_enabled(const char *s, uint32_t q) {
-    return (q == 6 || q == 8) && s && s[0] == '1' && !s[1];
+    return vk29_scale(q) && s && s[0] == '1' && !s[1];
 }
 static inline int vk27_half_size(uint32_t w, uint32_t h) {
     return w >= 640 && w <= 800 && w % 40 == 0 && h == w * 9 / 16;

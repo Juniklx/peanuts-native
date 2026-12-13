@@ -704,6 +704,7 @@ static int rp_area_fits(const p_scissor *sc, int has_sc, const vka_dstate *d, co
 // differ in size would draw into a corner of the larger). Asked before a pass opens and before a clear of the bound targets measures its rectangle; an open pass
 // answers what it was opened with. -1: a change could not be made now (a holder reads the image): the caller leaves its draw or clear out this once
 #include "vka_scale_v26.inc"
+#include "vka_drs29.inc"
 static int g_rs_forced;   // the last answer was 1x although a target is or could be scaled (the statistics' "forced to 1x")
 int vka_rp_rs(const p_set_rt *rt, int has_rt) {
     g_rs_forced = 0;
@@ -936,6 +937,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     R.dwrote = (dp && dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) || (sp && sp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
     for (int k = 0; k < nlate; k++) if (late[k]->asp & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) R.dwrote = 1;
     rs26_pass(s_im, s_lv, vka_rs_on() && !rs && g_rs_forced);
+    drs29_pass(s_im, s_lv, vka_rs_on() && !rs && g_rs_forced);
     g_rtl_pass = rtl_size(w, h); g_rtl_d = 0;
     if (g_rtl_pass && rtl_room()) {   // DM_VK_RT_LOG: the pass's targets
         char b[600]; size_t bn = 0;
