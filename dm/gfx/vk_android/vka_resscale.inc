@@ -38,6 +38,20 @@ static const char *const g_rs_short[RS_WHY_N] = {"pass mix", "B2T", "T2B", "stor
 
 static int rs_blit_ok(VkFormat f) { VkFormatFeatureFlags ff = feats(f); return (ff & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (ff & VK_FORMAT_FEATURE_BLIT_DST_BIT); }
 // The device's start (vka_dev.c vka_init_once, once V.pd is there): the factor, and which depth formats can be blitted, said in every run so the first log of a device
+#include "vka_botw_half_v27.h"
+static int g_botw_half_v27;
+// A title-specific exception for 2D array attachments only. The original
+// eligibility rules still apply to plain 2D and all non-shape constraints.
+static int rs_shape_ok(const vka_img *im) {
+    const nvn_texdesc *d = &im->d;
+    if (im->levels != 1 || im->samples != 1 || im->depth != 1) return 0;
+    if (d->target == NVN_TEXTURE_TARGET_2D && im->layers == 1) return 1;
+    return im->aspect == VK_IMAGE_ASPECT_COLOR_BIT &&
+        vk27_array(g_botw_half_v27, d->target == NVN_TEXTURE_TARGET_2D_ARRAY,
+                   d->width, d->height, im->layers,
+                   im->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+                   im->f.vk == VK_FORMAT_R8_UNORM, d->flags);
+}
 // tells whether a depth target keeps its content when it changes scale
 void vka_rs_init(void) {
     static const struct { VkFormat f; const char *n; } df[] = {{VK_FORMAT_D16_UNORM, "D16"}, {VK_FORMAT_X8_D24_UNORM_PACK32, "X8D24"}, {VK_FORMAT_D32_SFLOAT, "D32F"}, {VK_FORMAT_S8_UINT, "S8"},
@@ -51,6 +65,8 @@ void vka_rs_init(void) {
     VLOG("res scale: depth and stencil formats of this device: %s (a scaled depth target keeps its content across a change of scale only with a blit)", b);
     const char *e = getenv("DM_RES_SCALE"); uint32_t q = vkrs_parse(e);
     if (e && *e && q == VKRS_ONE && strtod(e, NULL) != 1.0) VRED("res scale: DM_RES_SCALE=%s is not one of 0.5, 0.75, 1, 1.25, 1.5, 2: off", e);
+    g_botw_half_v27 = vk27_enabled(getenv("DM_VK_BOTW_HALF_V27"), q);
+    if (g_botw_half_v27) VLOG("FG-V27 half: BOTW array candidates enabled at q=%u", q);
     if (q == VKRS_ONE) return;
     vka_rs_q = q;
     VLOG("res scale: x%.2f (DM_RES_SCALE=%s): render targets are made at %u/4 of the size the game asks for (a 1920x1080 target: %ux%u), from their first use as a target; restart only",
@@ -63,7 +79,7 @@ static int rs_can_locked(vka_img *im) {
     static int pot = -1; if (pot < 0) { const char *e = getenv("DM_RES_SCALE_POT"); pot = e && atoi(e) != 0; }
     uint32_t lim = V.props.limits.maxImageDimension2D;
     if (im->mode != ST_ZERO || im->from_mem || im->track || im->vtrack || im->wt || im->is_video || im->rs || im->vpool || im->soft || im->base) no = 1;   // not GPU content alone
-    else if (d->target != NVN_TEXTURE_TARGET_2D || im->layers != 1 || im->levels != 1 || im->samples != 1 || im->depth != 1 || compressed(&im->f)) no = 1;   // PEANUTS: #734
+    else if (!rs_shape_ok(im) || compressed(&im->f)) no = 1;   // PEANUTS: #734
     else if (d->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) no = 1;
     else if (!pot && d->width == d->height && !(d->width & (d->width - 1))) no = 1;                      // a power-of-two square
     else if (vkrs_dim((uint32_t)d->width, vka_rs_q) > lim || vkrs_dim((uint32_t)d->height, vka_rs_q) > lim) no = 1;
@@ -108,7 +124,7 @@ static int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int s
     const char *content = "cleared (nothing drawn into it yet)";
     int color = im->f.kind == 0, blit = im->gpu_owned && rs_blit_ok(im->f.vk);
     if (blit) {   // what the GPU drew, at the new size
-        VkImageSubresourceLayers sr = {im->aspect, 0, 0, 1};
+        VkImageSubresourceLayers sr = {im->aspect, 0, 0, im->layers};
         VkImageBlit b = {sr, {{0, 0, 0}, {(int32_t)im->w, (int32_t)im->h, 1}}, sr, {{0, 0, 0}, {(int32_t)n->w, (int32_t)n->h, 1}}};
         int lin = color && (feats(im->f.vk) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
         vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, n->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, lin ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
@@ -139,6 +155,13 @@ static int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int s
     redirty_ids(im);
     if (!up) { int r = vkrs_deny_add(&g_rs_deny, (uint32_t)im->d.width, (uint32_t)im->d.height, (uint32_t)im->f.vk, (uint32_t)im->d.flags, (uint8_t)why); im->rs_no = 1;
                if (r < 0 && !vka_rs_st.deny_full++) VRED("res scale: the table of shapes kept at 1x is full (%d): further shapes may change scale again and again", VKRS_DENY_MAX); }
+    if (g_botw_half_v27 && im->d.target == NVN_TEXTURE_TARGET_2D_ARRAY) {
+        static unsigned events[2];
+        if (events[!!up]++ < 16)
+            VLOG("FG-V27 half: %s serial=%llu VkFormat=%d layers=%u %ux%u -> %ux%u",
+                 up ? "up" : "down", (unsigned long long)im->serial, (int)im->f.vk,
+                 (unsigned)im->layers, ow, oh, im->w, im->h);
+    }
     rs_event(im, up, why, ow, oh, content);
     return 1;
 }
@@ -176,11 +199,11 @@ void vka_rs_stats(char *b, size_t n, double frames) {
     p = *s;
 }
 // A 1x scratch image for a texel read of a scaled image (rt_gpu): transfer use only, kept and grown; under g_rtmu, whose holder waits for its copy before returning
-static struct { VkImage img; VkDeviceMemory dm; VkFormat f; uint32_t w, h; } g_rs_rt;
-static VkImage rs_rt_scratch(VkFormat f, uint32_t w, uint32_t h) {
-    if (g_rs_rt.img && g_rs_rt.f == f && g_rs_rt.w >= w && g_rs_rt.h >= h) return g_rs_rt.img;
+static struct { VkImage img; VkDeviceMemory dm; VkFormat f; uint32_t w, h, layers; } g_rs_rt;
+static VkImage rs_rt_scratch(VkFormat f, uint32_t w, uint32_t h, uint32_t layers) {
+    if (g_rs_rt.img && g_rs_rt.f == f && g_rs_rt.w >= w && g_rs_rt.h >= h && g_rs_rt.layers >= layers) return g_rs_rt.img;
     if (g_rs_rt.img) { vk.vkDestroyImage(V.dev, g_rs_rt.img, NULL); vk.vkFreeMemory(V.dev, g_rs_rt.dm, NULL); g_rs_rt.img = VK_NULL_HANDLE; g_rs_rt.dm = VK_NULL_HANDLE; }
-    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = layers,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VkImage img = VK_NULL_HANDLE; VkDeviceMemory dm = VK_NULL_HANDLE;
     VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &img);
@@ -191,6 +214,6 @@ static VkImage rs_rt_scratch(VkFormat f, uint32_t w, uint32_t h) {
     if (!r) r = vk.vkBindImageMemory(V.dev, img, dm, 0);
     if (r) { VRED_ONCE("res scale: no 1x scratch image %ux%u of VkFormat %d for a texel read (%d): the read falls back to the texture's storage", w, h, f, r);
              if (img) vk.vkDestroyImage(V.dev, img, NULL); if (dm) vk.vkFreeMemory(V.dev, dm, NULL); return VK_NULL_HANDLE; }
-    g_rs_rt.img = img; g_rs_rt.dm = dm; g_rs_rt.f = f; g_rs_rt.w = w; g_rs_rt.h = h;
+    g_rs_rt.img = img; g_rs_rt.dm = dm; g_rs_rt.f = f; g_rs_rt.w = w; g_rs_rt.h = h; g_rs_rt.layers = layers;
     return img;
 }
