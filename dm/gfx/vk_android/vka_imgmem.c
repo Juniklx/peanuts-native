@@ -86,16 +86,19 @@ VkResult vka_imem_bind(VkImage img, uint32_t type, const VkMemoryRequirements *m
 // Zero-shared memory (vka_zshare.h; vka_tex.c "Zero-shared images"): the image is bound at offset 0 of the allocation its key names, made (size mr->size, type) at the key's
 // first image. *fresh: 1 when this call made it (the caller counts its bytes once). VK_SUCCESS, or the Vulkan error with nothing bound (the caller binds the image as before).
 // An image the driver requires a dedicated allocation for is refused (VK_ERROR_FEATURE_NOT_PRESENT): a dedicated allocation names one image
+#include "vka_reuse28.inc"
 static vkz_tab Z;
-VkResult vka_imem_bind_zero(VkImage img, uint32_t type, const VkMemoryRequirements *mr, const void *key, uint32_t klen, vka_imem *m, int *fresh) {
+VkResult vka_imem_bind_zero(int reuse28, VkImage img, uint32_t type, const VkMemoryRequirements *mr, const void *key, uint32_t klen, vka_imem *m, int *fresh) {
     memset(m, 0, sizeof *m); *fresh = 0;
     if (klen > VKZ_KEY) return VK_ERROR_FEATURE_NOT_PRESENT;
+    if (!vk.vkGetImageMemoryRequirements2 || type >= VK_MAX_MEMORY_TYPES) reuse28 = 0;
     if (vk.vkGetImageMemoryRequirements2) {
         VkMemoryDedicatedRequirements dr = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
         VkMemoryRequirements2 r2 = {VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dr};
         VkImageMemoryRequirementsInfo2 ri = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, NULL, img};
         vk.vkGetImageMemoryRequirements2(V.dev, &ri, &r2);
         if (dr.requiresDedicatedAllocation) return VK_ERROR_FEATURE_NOT_PRESENT;
+        if (dr.prefersDedicatedAllocation) reuse28 = 0;
     }
     pthread_mutex_lock(&g_imu);
     int i = vkz_ref(&Z, key, klen);
@@ -104,8 +107,10 @@ VkResult vka_imem_bind_zero(VkImage img, uint32_t type, const VkMemoryRequiremen
     VkResult r;
     if (i < 0) {   // the key's first image: its allocation (callers hold vka_tex.c's table lock, so no other image of the key comes meanwhile)
         VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr->size, .memoryTypeIndex = type};
-        if ((r = vk.vkAllocateMemory(V.dev, &ai, NULL, &dm))) return r;
-        if ((r = vk.vkBindImageMemory(V.dev, img, dm, 0))) { vk.vkFreeMemory(V.dev, dm, NULL); return r; }
+        if (!reuse28 || plain28(img,type,mr,0,&dm)) {
+            if ((r = vk.vkAllocateMemory(V.dev, &ai, NULL, &dm))) return r;
+            if ((r = vk.vkBindImageMemory(V.dev, img, dm, 0))) { vk.vkFreeMemory(V.dev, dm, NULL); return r; }
+        }
         pthread_mutex_lock(&g_imu); int k = vkz_add(&Z, key, klen, (uint64_t)(uintptr_t)dm, mr->size); pthread_mutex_unlock(&g_imu);
         if (k < 0) { m->dm = dm; return VK_SUCCESS; }   // no room in the table: the allocation is this image's own (size 0: freed outside the stats)
         *fresh = 1;
@@ -113,7 +118,7 @@ VkResult vka_imem_bind_zero(VkImage img, uint32_t type, const VkMemoryRequiremen
         pthread_mutex_lock(&g_imu); vkz_unref(&Z, (uint64_t)(uintptr_t)dm); pthread_mutex_unlock(&g_imu);   // (not the last: the entry's other images hold it)
         return r;
     }
-    m->dm = dm; m->size = mr->size; m->z = 1;
+    m->dm = dm; m->size = mr->size; m->z = 1; m->rt28type = reuse28 ? type+1 : 0;
     return VK_SUCCESS;
 }
 // Image families (vka_imgfam.h; vka_tex.c img_create_, DM_VK_IMG_FAMILY): the image is bound at offset 0 of an allocation of its family key that holds mr->size bytes,
@@ -176,8 +181,8 @@ int vka_imem_fam_use(const vka_imem *m, VkBuffer *zb, uint64_t *zn) {
     return u;
 }
 // bytes of the zero-shared and family allocations (each counted once, not by its images)
-uint64_t vka_imem_zbytes(void) { uint64_t b; pthread_mutex_lock(&g_imu); vkz_stats(&Z, NULL, NULL, &b, NULL); b += F.bytes; pthread_mutex_unlock(&g_imu); return b; }
-uint64_t vka_imem_zbytes_nolock(void) { uint64_t b = F.bytes; for (int i = 0; i < Z.n; i++) b += Z.e[i].size; return b; }   // (a log line's value, read without the lock)
+uint64_t vka_imem_zbytes(void) { uint64_t b; pthread_mutex_lock(&g_imu); vkz_stats(&Z, NULL, NULL, &b, NULL); b += F.bytes + idle28.bytes; pthread_mutex_unlock(&g_imu); return b; }
+uint64_t vka_imem_zbytes_nolock(void) { uint64_t b = F.bytes + idle28.bytes; for (int i = 0; i < Z.n; i++) b += Z.e[i].size; return b; }   // (a log line's value, read without the lock)
 void vka_imem_zowned(void) { pthread_mutex_lock(&g_imu); vkz_note_own(&Z); pthread_mutex_unlock(&g_imu); }
 
 // The memory back (after vkDestroyImage of the image bound to it, once the GPU is done with it)
@@ -190,14 +195,17 @@ void vka_imem_free(vka_imem *m) {
         memset(m, 0, sizeof *m); return;
     }
     if (m->z) {   // a zero-shared allocation: freed with its last image
-        pthread_mutex_lock(&g_imu); int last = vkz_unref(&Z, (uint64_t)(uintptr_t)m->dm); pthread_mutex_unlock(&g_imu);
+        pthread_mutex_lock(&g_imu); int last = vkz_unref(&Z, (uint64_t)(uintptr_t)m->dm);
+        if (last == 1 && keep28(m)) last = 0;
+        pthread_mutex_unlock(&g_imu);
         if (last < 0) VRED_ONCE("zero-shared image memory given back twice or never taken (left as it is)");
         if (last == 1) vk.vkFreeMemory(V.dev, m->dm, NULL);
         memset(m, 0, sizeof *m); return;
     }
     if (!m->blk) {
-        vk.vkFreeMemory(V.dev, m->dm, NULL);
-        if (m->size) { pthread_mutex_lock(&g_imu); S.ded--; S.ded_bytes -= m->size; pthread_mutex_unlock(&g_imu); }   // (size 0: an allocation made elsewhere, vka_framegen.c)
+        int kept = 0;
+        if (m->size) { pthread_mutex_lock(&g_imu); S.ded--; S.ded_bytes -= m->size; kept = keep28(m); pthread_mutex_unlock(&g_imu); }
+        if (!kept) vk.vkFreeMemory(V.dev, m->dm, NULL);   // (size 0: an allocation made elsewhere, vka_framegen.c)
         memset(m, 0, sizeof *m); return;
     }
     iblock *b = m->blk, *gone = NULL;
@@ -232,5 +240,5 @@ void vka_imem_stats(char *o, size_t n) {
                  (unsigned long long)g_fam_images, g_fam_saved / 1048576.0, (unsigned long long)g_fam_zeroed, (unsigned long long)g_fam_own); }
     pthread_mutex_unlock(&g_imu);
 }
-uint64_t vka_imem_allocations(void) { pthread_mutex_lock(&g_imu); uint64_t c = S.blocks + S.ded + (uint64_t)Z.n + (uint64_t)F.n; pthread_mutex_unlock(&g_imu); return c; }
+uint64_t vka_imem_allocations(void) { pthread_mutex_lock(&g_imu); uint64_t c = S.blocks + S.ded + (uint64_t)idle28.n + (uint64_t)Z.n + (uint64_t)F.n; pthread_mutex_unlock(&g_imu); return c; }
 #endif

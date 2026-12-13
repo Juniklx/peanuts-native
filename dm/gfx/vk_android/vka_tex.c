@@ -243,6 +243,10 @@ static uint64_t g_img_bytes;
 static uint64_t g_img_made_n, g_img_made_b, g_img_evict_n, g_img_evict_b;
 static vksoft_set g_soft_hard; static uint64_t g_soft_n, g_soft_bytes, g_soft_made, g_soft_whole;   // (under g_tmu) soft textures ("Soft textures" below): live, the storage bytes left out, made, made whole
 static int g_zwant;   // (under g_tmu) img_create_ may make a zero-shared image: vka_tex_get's new image whose content is ST_ZERO ("Zero-shared images" below)
+#include "vka_reuse28.h"
+static int rt28_enabled(void) {
+    return (vka_rs_q == 6 || vka_rs_q == 8) && VKA_ENV("DM_VK_BOTW_REUSE_V28", 0) == 1;
+}
 static int g_rswant;   // PEANUTS: (under g_tmu) img_create_ makes the image at DM_RES_SCALE times the texture's size (vka_resscale.inc rs_set_locked)
 
 // The images' memory for the stats line: all of it, and the part whose content the GPU wrote (render targets, copy and storage destinations); the rest was filled from the
@@ -752,12 +756,17 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
         return im;
     }
     int fresh = 0;
+    int reuse28 = (zs || g_rswant) && !base && !res && !fcand && !is_vid &&
+        d->target == NVN_TEXTURE_TARGET_2D && d->flags == NVN_TEXTURE_FLAGS_COMPRESSIBLE &&
+        im->depth == 1 && im->layers == 1 && im->levels == 1 && im->samples == 1 &&
+        !(u & VK_IMAGE_USAGE_STORAGE_BIT) && !compressed(f) && mt < VK_MAX_MEMORY_TYPES &&
+        vk28_target(vka_rs_q,d->width,d->height,mr.size) && rt28_enabled();
     if (zs && mt != UINT32_MAX) {   // the key: the whole create info (ALIAS_BIT in its flags), the format list, the memory type and requirements (images that may alias consistently)
         struct { VkImageCreateFlags fl; VkFormat f; VkImageType it; uint32_t w, h, dp, lv, ly, sm; VkImageUsageFlags u; uint32_t mt, nfl; VkFormat fls[6]; VkDeviceSize size, al; } k;
         memset(&k, 0, sizeof k);
         k.fl = fl; k.f = f->vk; k.it = it; k.w = im->w; k.h = im->h; k.dp = im->depth; k.lv = im->levels; k.ly = im->layers; k.sm = im->samples; k.u = u; k.mt = mt; k.size = mr.size; k.al = mr.alignment;
         if (ci.pNext) { k.nfl = (uint32_t)nfl; memcpy(k.fls, fls, (size_t)nfl * sizeof *fls); }
-        if ((r = vka_imem_bind_zero(im->img, mt, &mr, &k, (uint32_t)sizeof k, &im->m, &fresh))) zs = 0;   // (refused: the image's own memory, as before)
+        if ((r = vka_imem_bind_zero(reuse28, im->img, mt, &mr, &k, (uint32_t)sizeof k, &im->m, &fresh))) zs = 0;   // (refused: the image's own memory, as before)
         else if (!im->m.z) zs = 0;   // (the table had no room: the allocation is its own)
     } else zs = 0;
     // Image families (above): bound to the family's allocation, made at its first image as large as the largest of its descriptions (an image of that size asked for its
@@ -781,7 +790,9 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
                      d->format, (const void *)t->pool, (unsigned long long)t->off, ffresh ? "made the family's allocation" : "bound to the family's allocation", (ffresh ? fgrew : mr.size) / 1048576.0, flw, flh);
         }
     }
-    if (!im->m.dm && (r = vka_imem_bind(im->img, mt, &mr, &im->m))) {   // a run of a shared block, or a dedicated allocation (vka_imgmem.c)
+    if (!im->m.dm && (r = reuse28 && g_rswant
+        ? vka_imem_bind_rt28(im->img, mt, &mr, &im->m)
+        : vka_imem_bind(im->img, mt, &mr, &im->m))) {   // a run of a shared block, or a dedicated allocation (vka_imgmem.c)
         VRED("texture serial %llu: %llu bytes of image memory not allocated (%d; %.0f MiB in %d images, %llu image allocations, at most %u allocations)", (unsigned long long)t->serial,
              (unsigned long long)mr.size, r, g_img_bytes / 1048576.0, g_nlive, (unsigned long long)vka_imem_allocations(), V.props.limits.maxMemoryAllocationCount);
         vk.vkDestroyImage(V.dev, im->img, NULL); free(im); return NULL;
@@ -2367,6 +2378,7 @@ static void img_limit_update(uint64_t cur_frame) {   // caller holds g_tmu
                                                  pressed ? (in.psi_some10 >= cfg.shrink ? "shrinking" : "holding") : "eased, the RAM rule again", (unsigned long long)(lim >> 20), imgs / 1048576.0,
                                                  in.ws_bytes / 1048576.0, in.mem_avail / 1048576.0, vktl_reserve(in.mem_total, &cfg, pressed) / 1048576.0);
     }
+    vka_imem28_tick(cur_frame,rt28_enabled(),pressed,lim,imgs);
     g_img_lim = lim; g_img_ws = in.ws_bytes;
     uint64_t d = lim > old ? lim - old : old - lim;
     static _Atomic int nl;

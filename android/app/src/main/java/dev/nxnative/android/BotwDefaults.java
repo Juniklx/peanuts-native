@@ -19,6 +19,7 @@ final class BotwDefaults {
         "DM_VK_PSO_RECENT=4",
         "DM_VK_POOL_BIND_MEMO=1",
         "DM_VK_WALK_SIMPLE=1",
+        "DM_VK_BOTW_REUSE_V28=1",
         "DM_VK_BOTW_HALF_V27=1",
         "DM_VK_FG_CLOCK_V24=1",
         "DM_VK_FG_IMG_TRACE=1",
