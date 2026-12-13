@@ -339,6 +339,7 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
     }
     if (!strcmp(line, "fgcapture")) {
         int queued = vka_fg_request_capture();
+        if (queued) { void vka_scale_request26(void); vka_scale_request26(); }
         VLOG("FG-V17 capture: %s", queued ? "queued for next eligible interpolation" : "not queued (disabled or unavailable)");
         return 1;
     }

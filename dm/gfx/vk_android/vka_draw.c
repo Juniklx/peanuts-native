@@ -703,6 +703,7 @@ static int rp_area_fits(const p_scissor *sc, int has_sc, const vka_dstate *d, co
 // (then those that are not yet are scaled here, their first use as a target), else every scaled one goes back to 1x for good (RS_WHY_PASS_MIX; a pass whose targets
 // differ in size would draw into a corner of the larger). Asked before a pass opens and before a clear of the bound targets measures its rectangle; an open pass
 // answers what it was opened with. -1: a change could not be made now (a holder reads the image): the caller leaves its draw or clear out this once
+#include "vka_scale_v26.inc"
 static int g_rs_forced;   // the last answer was 1x although a target is or could be scaled (the statistics' "forced to 1x")
 int vka_rp_rs(const p_set_rt *rt, int has_rt) {
     g_rs_forced = 0;
@@ -934,6 +935,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     // PEANUTS: a depth or stencil clear at the pass's begin is a write of the pass (vka_dfeed_split)
     R.dwrote = (dp && dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) || (sp && sp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
     for (int k = 0; k < nlate; k++) if (late[k]->asp & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) R.dwrote = 1;
+    rs26_pass(s_im, s_lv, vka_rs_on() && !rs && g_rs_forced);
     g_rtl_pass = rtl_size(w, h); g_rtl_d = 0;
     if (g_rtl_pass && rtl_room()) {   // DM_VK_RT_LOG: the pass's targets
         char b[600]; size_t bn = 0;
@@ -2057,6 +2059,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 && vka_tex_img_samp_rec(r[i].tid, r[i].sid, g_cb, r[i].dim, g_bs_frame, g_bs_fence, &v, &s)) {
                 if (g_class_nlog < 64) class_note(sh, st, &r[i], r[i].tid, 0);
                 *ii = (VkDescriptorImageInfo){s, v, lay};
+                if (rs26.data) rs26_input(st, sh, &r[i]);
                 w->pImageInfo = ii; if (g_prof) { g_ps[4] += cntvct() - ti_; g_ps[5]++; }
                 break;
             }
@@ -2103,6 +2106,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 if (!s) s = vka_samp_default();
             }
             *ii = (VkDescriptorImageInfo){s, v, lay};
+            if (rs26.data) rs26_input(st, sh, &r[i]);
             w->pImageInfo = ii; if (g_prof) { g_ps[4] += cntvct() - ti_; g_ps[5]++; }
             break; }
         case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: {   // a buffer texture over guest memory (vka_tbuf.c)
