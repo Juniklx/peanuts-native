@@ -79,6 +79,9 @@ int vka_tabpool_ids(const vka_bstate *s, int nvn_stage, const dmsh_vk_entry *e, 
 #define VKA_POOL_DYN 2
 int vka_walk(const vka_bstate *s, int nvn_stage, const dmsh_vk_entry *e, const dmsh_vk_bind *b, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *rd_ctx,
              vka_res *out, int max, int *uses_pool, char *why, size_t whyn);
+// FG-V23: non-null counter enables direct single-element records for this walk.
+int vka_walk_v23(const vka_bstate *s, int nvn_stage, const dmsh_vk_entry *e, const dmsh_vk_bind *b, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *rd_ctx,
+             vka_res *out, int max, int *uses_pool, char *why, size_t whyn, uint64_t *simple);
 // Fills a driver segment as the GPU's driver would (nvn_mtl.m encode_args NVN_RB_DRV0 / DRV2 / PUSH): DMSH_DRV_SIZE bytes for banks 0 and 2, DMSH_PUSH_SIZE for the push bank.
 // pool: VKA_POOL_READS: the shader reads the pools (c2 then holds the handles without the pools' bases, as the game wrote them); VKA_POOL_DYN: c2 holds slot indices (PEANUTS)
 void vka_drv_fill(const vka_bstate *s, int nvn_stage, int bank, int pool, uint8_t *d);

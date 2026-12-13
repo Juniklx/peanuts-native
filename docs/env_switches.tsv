@@ -917,3 +917,5 @@ DM_VK_STAGE_HOT_V105	switch	[FG-V21 legacy restore] 1 (next submission; default 
 DM_VK_DRAW_ENV_SNAPSHOT	switch	[FG-V21 legacy restore] 1 (next submission; default 0) snapshots PUSH_DEDUP, PUSH_DELTA, TEX_RETYPE and TEXU_ELEM once per submission. Retains current driver-specific defaults and existing fused descriptor comparison. FG-V22 BOTW launcher default 1.
 DM_VK_PSO_KEY_FAST	switch	[FG-V22] Compare graphics keys before building the full lookup key. Next submission. Default 0, experimental BOTW launcher default 1.
 DM_VK_PSO_RECENT	switch	[FG-V22] 4 enables four graphics keys on the replay thread. Other values use one. Next submission. Default 1, experimental BOTW launcher default 4.
+DM_VK_WALK_SIMPLE	switch	[FG-V23] Direct resolution of single-element slot bindings on the replay thread. Arrays, pool tables and indirect kinds retain the generic path. Default 0, BOTW experimental profile 1. Next submission.
+DM_VK_POOL_BIND_MEMO	switch	[FG-V23] Suppress repeated texture pool descriptor binds with identical layout, pool and feedback handles within a command buffer. Default 0, BOTW experimental profile 1. Next submission.

@@ -16,6 +16,9 @@ typedef struct {
     uint64_t accepted[2], reported[2], failed[2], expired[2], pending[2];
     uint64_t unknown, duplicate, zero_time, old_order, same_refresh, gaps[4];
     uint64_t first_actual, last_actual;
+    // FG-V23: a long interval between reports can include unreported presents.
+    uint32_t last_actual_id;
+    uint64_t window_adjacent, window_nonadjacent, window_long_adjacent, window_long_nonadjacent;
     uint64_t window_hist[101], window_count, window_sum_ns, window_max_ns;
 } vkfg_ids;
 static inline void vkfg_ids_reset(vkfg_ids *s) { memset(s, 0, sizeof *s); }
@@ -45,6 +48,14 @@ static inline const vkfg_id_entry *vkfg_id_report(vkfg_ids *s, uint32_t id, uint
     else if (s->last_actual && period) {
         uint64_t diff = actual - s->last_actual;
         uint64_t n = (diff + period / 2) / period;
+        uint32_t expected = s->last_actual_id == UINT32_MAX ? 1u : s->last_actual_id + 1u;
+        if (id == expected) {
+            s->window_adjacent++;
+            if (n >= 2) s->window_long_adjacent++;
+        } else {
+            s->window_nonadjacent++;
+            if (n >= 2) s->window_long_nonadjacent++;
+        }
         if (!n) s->same_refresh++;
         else s->gaps[n >= 4 ? 3 : n - 1]++;
     }
@@ -55,7 +66,10 @@ static inline const vkfg_id_entry *vkfg_id_report(vkfg_ids *s, uint32_t id, uint
         s->window_sum_ns += d;
         if (d > s->window_max_ns) s->window_max_ns = d;
     }
-    if (actual > s->last_actual) s->last_actual = actual;
+    if (actual >= s->last_actual) {
+        s->last_actual = actual;
+        s->last_actual_id = id;
+    }
     return e;
 }
 
@@ -72,4 +86,6 @@ static inline unsigned vkfg_id_gap_percentile_ms(const vkfg_ids *s, unsigned pct
 static inline void vkfg_id_gap_window_reset(vkfg_ids *s) {
     memset(s->window_hist,0,sizeof s->window_hist);
     s->window_count=s->window_sum_ns=s->window_max_ns=0;
+    s->window_adjacent = s->window_nonadjacent = 0;
+    s->window_long_adjacent = s->window_long_nonadjacent = 0;
 }

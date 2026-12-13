@@ -35,6 +35,48 @@ static void fbl_pass_begin(void);   // PEANUTS: feedback loops (below, beside DY
 static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_filter = 1, g_pass_keep = 1, g_vb_filter = 1;   // g_prof: this draw is timed (vka_draw)
 // FG-V21: restore legacy draw hot-path gates without reverting modern resource resolution.
 static int g_stage_fast, g_stage_hot_v105, g_draw_env_snapshot;
+// FG-V23: replay thread only. Set 1 and the optional set 2 have independent
+// graphics/compute state. Never retain a binding across command buffers.
+typedef struct {
+    VkCommandBuffer cb;
+    VkPipelineLayout layout;
+    VkDescriptorSet pool, feedback;
+} pool_snapshot_v23;
+static pool_snapshot_v23 g_pool_v23[2];
+static int g_pool_memo_v23, g_simple_v23;
+static uint64_t g_simple_count_v23, g_walk_count_v23, g_pool_hits_v23, g_pool_binds_v23;
+
+static inline int pool_repeat_v23(int ci, VkCommandBuffer cb, VkPipelineLayout layout,
+                                  VkDescriptorSet pool, VkDescriptorSet feedback) {
+    pool_snapshot_v23 *m = &g_pool_v23[ci];
+    if (g_pool_memo_v23 && m->pool == pool && m->cb == cb &&
+        m->layout == layout && m->feedback == feedback) {
+        g_pool_hits_v23++;
+        return 1;
+    }
+    if (g_pool_memo_v23) *m = (pool_snapshot_v23){cb, layout, pool, feedback};
+    g_pool_binds_v23++;
+    return 0;
+}
+
+static void descriptor_begin_v23(void) {
+    static int previous = -1;
+    g_simple_v23 = VKA_ENV("DM_VK_WALK_SIMPLE", 0) != 0;
+    g_pool_memo_v23 = VKA_ENV("DM_VK_POOL_BIND_MEMO", 0) != 0;
+    int mode = 2 * g_simple_v23 + g_pool_memo_v23;
+    if (mode != previous) {
+        previous = mode;
+        VLOG("FG-V23 descriptors: walk_simple=%d pool_bind_memo=%d", g_simple_v23, g_pool_memo_v23);
+        g_simple_count_v23 = g_walk_count_v23 = g_pool_hits_v23 = g_pool_binds_v23 = 0;
+    }
+    if (g_walk_count_v23 >= 1000000) {
+        if (VKA_ENV("DM_VK_PACE_LOG", 5000) > 0)
+            VLOG("FG-V23 work: direct=%llu total=%llu pool_skipped=%llu pool_bound=%llu",
+                 (unsigned long long)g_simple_count_v23, (unsigned long long)g_walk_count_v23,
+                 (unsigned long long)g_pool_hits_v23, (unsigned long long)g_pool_binds_v23);
+        g_simple_count_v23 = g_walk_count_v23 = g_pool_hits_v23 = g_pool_binds_v23 = 0;
+    }
+}
 static unsigned g_stage_diag; // sticky diagnostic presence, like the legacy selectors
 static int g_draw_push_dedup, g_draw_push_delta, g_draw_tex_retype, g_draw_texu_elem;
 static int draw_delta_default(void) {
@@ -185,6 +227,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     { void vka_mem_rec_thread(void); vka_mem_rec_thread(); }   // the address lookups' cache outside TLS for the recording thread (vka_mem.c)
     drv_memo_reset();   // the last submission's scratch spans go with its fence
     vka_pso_key_begin();
+    descriptor_begin_v23();
     g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
     g_stage_hot_v105 = VKA_ENV("DM_VK_STAGE_HOT_V105", 0) != 0;
     g_draw_env_snapshot = VKA_ENV("DM_VK_DRAW_ENV_SNAPSHOT", 0) != 0;
@@ -1913,7 +1956,9 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     if (vka_rs_on()) memset(g_rsx, 0, sizeof g_rsx);   // PEANUTS: (rs_fetch_fix sets it for the walk's draw or dispatch)
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0; if (!s) continue;
-        g_wk.n[st] = vka_walk(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_DESC_MAX /* PEANUTS */, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
+        g_wk.n[st] = vka_walk_v23(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_DESC_MAX /* PEANUTS */, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st],
+                                   g_simple_v23 ? &g_simple_count_v23 : NULL);
+        if (g_wk.n[st] > 0) g_walk_count_v23 += (unsigned)g_wk.n[st];
     }
     if (g_prof) g_ps[0] += cntvct() - t0_;
 }
@@ -2085,6 +2130,8 @@ static void set_no_nulls(void) {
 // The writes of g_w bound: pushed (only what changed since the last push) or as a set, and the texture pool set
 static int sets_push(const vka_layout *lay, VkPipelineBindPoint bp, int any_pool) {
     uint64_t t2_ = g_prof ? cntvct() : 0;
+    int ci = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
+    if (!any_pool || g_pool_v23[ci].layout != lay->layout) g_pool_v23[ci].pool = VK_NULL_HANDLE;
     if (lay->push) { int ps = g_w.n ? push_same(bp, lay->layout) : 1;
                      if (ps == 0) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_w.n, g_w.w);
                      else if (ps == 2) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_dwn, g_dw); }
@@ -2100,7 +2147,12 @@ static int sets_push(const vka_layout *lay, VkPipelineBindPoint bp, int any_pool
     if (any_pool) vka_tex_pfb_draw();   // (its pool reads are reported: this submission copies the bitmap out, vka_tex.c "Texture pool reads")
     if (any_pool) {   // set 1 the pool, and in the same call set 2 the pool reads' bitmap when they are reported (vka_tex.c "Texture pool reads")
         VkDescriptorSet ps[2] = {vka_bindless_set(), vka_pfb_set()};
-        if (ps[0]) vk.vkCmdBindDescriptorSets(g_cb, bp, lay->layout, 1, ps[1] ? 2 : 1, ps, 0, NULL); else VRED_ONCE("a shader reads the texture pool and there is no pool set");
+        if (!ps[0]) {
+            g_pool_v23[ci].pool = VK_NULL_HANDLE;
+            VRED_ONCE("a shader reads the texture pool and there is no pool set");
+        } else if (!pool_repeat_v23(ci, g_cb, lay->layout, ps[0], ps[1])) {
+            vk.vkCmdBindDescriptorSets(g_cb, bp, lay->layout, 1, ps[1] ? 2 : 1, ps, 0, NULL);
+        }
     }
     return 1;
 }
@@ -2488,7 +2540,7 @@ static void ds_forget(void) {
     DY.dt = DY.dw = DY.dc = DY.dbt = DY.stt = 0xffffffffu;
     memset(DY.sop, 0xff, sizeof DY.sop); memset(DY.smask, 0xff, sizeof DY.smask);
 }
-void vka_dyn_invalidate(void) { DY.valid = 0; VB.valid = 0; VBC.valid = 0; IB.valid = 0; g_pd[0].n = g_pd[1].n = 0; inst_reset(); }
+void vka_dyn_invalidate(void) { DY.valid = 0; VB.valid = 0; VBC.valid = 0; IB.valid = 0; g_pd[0].n = g_pd[1].n = 0; g_pool_v23[0].pool = g_pool_v23[1].pool = VK_NULL_HANDLE; inst_reset(); }
 #define PT(i) do { if (g_prof) { uint64_t t_ = cntvct(); if ((i) > 0 && g_pt_ph == (i) - 1) g_pt[(i) > 0 ? (i) - 1 : 0] += t_ - g_pt_last; g_pt_last = t_; g_pt_ph = (i); } } while (0)
 // ---------- Instanced runs (DM_VK_INSTANCE) ----------
 // Donkey Kong Bananza draws many objects as runs of draws that repeat one mesh (the same pipeline, index range, base vertex and vertex streams) and differ only in where one
@@ -3329,6 +3381,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, ip); DY.pipe = ip; VB.valid = 0;
                 g_w.bi[i_wv].range = wv; g_w.bi[i_wp].range = wp;
                 vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, lay.layout, 0, g_w.n, g_w.w); g_pd[0].n = 0;
+                g_pool_v23[0].pool = VK_NULL_HANDLE;
                 RUN.ipipe = ip; RUN.wv = i_wv; RUN.wp = i_wp; RUN.win_v = wv; RUN.win_p = wp; RUN.n = 1;   // PEANUTS: bounded draw ranges
                 RUN.table = (uint32_t *)i_ta.ptr; RUN.args = (uint32_t *)i_aa.ptr; RUN.table[0] = 0;
             } else if (!sets_push(&lay, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dry_pool)) { g_skipped++; return; }
@@ -3731,6 +3784,7 @@ static void nf_pass(VkPipeline pipe, VkImageView src, VkImageLayout ls, VkImageV
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii[1]}};
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_nf.lay, 0, 2, wr);
+    g_pool_v23[1].pool = VK_NULL_HANDLE;
     g_pd[1].n = 0;   // the dispatches' last push is no longer bound (another layout disturbs set 0): the next dispatch pushes again (push_same, DM_VK_PUSH_DEDUP)
     vk.vkCmdPushConstants(g_cb, g_nf.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, 72, pc);
     vk.vkCmdDispatch(g_cb, (w + 7) / 8, (h + 7) / 8, 1);
