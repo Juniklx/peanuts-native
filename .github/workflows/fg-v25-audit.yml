@@ -1,0 +1,42 @@
+name: Inspect upstream for FG-V25
+on:
+  push:
+    branches: ['experimental/fg-v25-base-audit']
+    paths: ['.github/workflows/fg-v25-audit.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Record source inventory and upstream asset digests
+        run: |
+          set -eu
+          base=663e598b3c9381410eae6ba66be1afe7dbf587ce
+          custom=e2aa502fccd90298c16e616e21a135be0a71fee1
+          next=8d8214e74b6050cc23cee4f8eccc7d1855d674d4
+          git fetch --no-tags --depth=1 https://github.com/igawa6/peanuts-native.git "$base" "$next"
+          d="$RUNNER_TEMP/inventory"
+          mkdir -p "$d"
+          git diff --no-renames --name-only "$base" "$custom" > "$d/custom"
+          for ref in "$base" "$custom" "$next"; do
+            git ls-tree -r "$ref" > "$d/$ref.list"
+            if [[ "$ref" == "$next" ]]; then
+              git ls-tree -r --name-only "$ref" | grep -E '^(android/app/|dm/gfx/|dm/host/tests/|peanuts/|.github/workflows/|docs/|dm/tools/tests/)' | grep -E '\.(c|cpp|h|inc|java|kt|gradle|py|md|yml|tsv|sh|xml|txt|properties)$' > "$d/paths"
+            else
+              git ls-tree -r --name-only "$ref" | grep -Fx -f "$d/custom" > "$d/paths"
+            fi
+            xargs -d '\n' git archive --format=tar "$ref" < "$d/paths" > "$d/$ref.tar"
+          done
+          git diff --name-status "$base" "$next" > "$d/changes"
+          curl --retry 2 -fsSL https://api.github.com/repos/igawa6/peanuts-native/releases/latest | jq '{tag_name,published_at,target_commitish,assets:[.assets[]|{name,digest,browser_download_url}]}' | tee "$d/release.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: source-inventory
+          path: ${{ runner.temp }}/inventory
+          retention-days: 1
