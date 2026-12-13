@@ -25,6 +25,7 @@
 #include "vka_fg_present_ids.h"
 #include <android/native_window.h>
 #include <dlfcn.h>
+#include "vka_clock_android_v24.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,6 +105,22 @@ static uint64_t g_refresh_ns, g_last_desired, g_drawable_ns;
 // FG-V1: a swapchain or display change invalidates the presentation phase.
 static vkpanel g_panel; static vkgrid g_grid;
 static _Atomic uint64_t g_panel_ns, g_panel_seed;
+static int g_fg_on, g_clock_enabled24;
+static vkclock24 g_clock24;
+static _Atomic unsigned g_source24;
+static const char *source24(unsigned s) {
+    return s == V24_ANDROID ? "android-predicted" : s == V24_NOMINAL ? "nominal" :
+           s == V24_ACTUAL ? "measured" : "warming";
+}
+static void clock_reset24(void) {
+    g_clock24 = (vkclock24){0};
+    vk24_android_reset();
+    g_panel = (vkpanel){0};
+    g_grid.last = g_last_desired = 0;
+    atomic_store_explicit(&g_source24, V24_WARM, memory_order_relaxed);
+    atomic_store_explicit(&g_panel_ns, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_panel_seed, 0, memory_order_relaxed);
+}
 static uint64_t g_fg_acq_ns, g_fg_gpu_ns;   // PEANUTS(upstream-candidate): present-thread only: swapchain acquire and game GPU-fence waits over one game frame
 static int g_recreate;
 static struct { uint64_t n; double t; } g_pres[PRING];
@@ -118,6 +135,11 @@ static void fg_ids_summary(int force) {
     if (!g_fg_ids.accepted[0] && !g_fg_ids.accepted[1]) return;
     g_fg_ids_log_ns = now;
     vkfg_ids *s = &g_fg_ids;
+    if (g_clock_enabled24)
+        VLOG("FG-V24 clock: source=%s valid=%llu rejected=%llu repeated=%llu grid_ns=%llu",
+             source24(g_clock24.source), (unsigned long long)g_clock24.valid,
+             (unsigned long long)g_clock24.rejected, (unsigned long long)g_clock24.repeats,
+             (unsigned long long)g_panel.period);
     double span = s->last_actual > s->first_actual ? (s->last_actual - s->first_actual) / 1e9 : 0.0;
     VLOG("FG-V6 display feedback: accepted real/gen %llu/%llu, reported %llu/%llu, pending %llu/%llu, expired unknown %llu/%llu, failed %llu/%llu, span %.3f s; intervals 1/2/3/4+ refresh %llu/%llu/%llu/%llu, same refresh %llu, out of order %llu, unknown IDs %llu, duplicates %llu, zero time %llu",
          (unsigned long long)s->accepted[0], (unsigned long long)s->accepted[1],
@@ -798,6 +820,7 @@ static void swap_destroy(int surface_too) {
     g_nimg = 0;
     if (g_swap) { fg_ids_summary(1); vk.vkDestroySwapchainKHR(V.dev, g_swap, NULL); }
     g_fg_ids_on = 0;
+    clock_reset24();
     g_swap = VK_NULL_HANDLE;
     if (surface_too && g_surf) { vk.vkDestroySurfaceKHR(V.inst, g_surf, NULL); g_surf = VK_NULL_HANDLE; }
 }
@@ -851,7 +874,7 @@ static int swap_create(void) {
     g_refresh_ns = 0;
     if (V.display_timing && vk.vkGetRefreshCycleDurationGOOGLE) { VkRefreshCycleDurationGOOGLE rc; if (!vk.vkGetRefreshCycleDurationGOOGLE(V.dev, sw, &rc)) g_refresh_ns = rc.refreshDuration; }
     g_last_desired = 0; g_recreate = 0;
-    g_panel = (vkpanel){0}; g_grid.last = 0;
+    clock_reset24();
     vkfg_ids_reset(&g_fg_ids);
     g_fg_ids_on = V.display_timing && vk.vkGetPastPresentationTimingGOOGLE && VKA_ENV("DM_VK_FG_PRESENT_IDS", 0);
     g_fg_ids_log_ns = now_ns();
@@ -893,25 +916,52 @@ static void pres_note(uint64_t n, double t) { if (!n) return; g_pres[n % PRING].
 static void timing_poll(void) {
     if (!V.display_timing || !g_swap || !vk.vkGetPastPresentationTimingGOOGLE) return;
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
-    if (vk.vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &n, pt) < 0) return;
+    if (vk.vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &n, pt) < 0) n = 0;
+    int active = g_fg_on && VKA_ENV("DM_VK_FG_CLOCK_V24", 0) && VKA_ENV("DM_VK_FG_GRID", 1)
+                 && VKA_ENV("DM_VK_PRESENT_GRID", 1);
+    if (active != g_clock_enabled24) {
+        clock_reset24();
+        g_clock_enabled24 = active;
+    }
+    uint64_t now = now_ns();
+    unsigned prev = g_clock24.source;
+    if (active) vk24_seed(&g_clock24, g_refresh_ns, now);
     for (uint32_t i = 0; i < n; i++) {
+        if (active && !vk24_observe(&g_clock24, pt[i].actualPresentTime, now)) continue;
         if (g_fg_ids_on) {
             const vkfg_id_entry *e = vkfg_id_report(&g_fg_ids, pt[i].presentID, pt[i].actualPresentTime,
                                                    g_panel.period ? g_panel.period : g_refresh_ns);
             if (e && e->ticket) pres_note(e->ticket, pt[i].actualPresentTime / 1e9);
         } else pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
     }
-    fg_ids_summary(0);
     // PEANUTS: raw driver feedback, correlated by present ID with the request below and SurfaceFlinger frame history. Disabled outside diagnosis.
     if (VKA_ENV("DM_VK_PRESENT_TRACE", 0)) for (uint32_t i = 0; i < n; i++)
         VLOG("present trace shown id=%u desired=%llu actual=%llu earliest=%llu margin=%llu poll=%llu",
              pt[i].presentID, (unsigned long long)pt[i].desiredPresentTime, (unsigned long long)pt[i].actualPresentTime,
              (unsigned long long)pt[i].earliestPresentTime, (unsigned long long)pt[i].presentMargin, (unsigned long long)now_ns());
-    // PEANUTS: every actual present time (generated frames too) also feeds the estimate of the panel's refresh period and phase (vka_panel.h). When the estimate is
-    // dropped (readings off the grid: the panel changed its mode on its own) the driver's refresh period is read again, as after a window frame rate change
-    vkpanel_seed(&g_panel, g_refresh_ns);
-    for (uint32_t i = 0; i < n; i++) if (vkpanel_sample(&g_panel, pt[i].actualPresentTime) && !g_refresh_n) g_refresh_n = 1;
-    atomic_store_explicit(&g_panel_ns, g_panel.period, memory_order_relaxed); atomic_store_explicit(&g_panel_seed, g_panel.seed, memory_order_relaxed);
+    if (active) {
+        int fallback = vk24_needs_reference(&g_clock24, now);
+        g_clock24.prediction = vk24_android_poll(fallback);
+        unsigned source = vk24_select(&g_clock24, &g_panel, now, fallback);
+        if (source != prev) {
+            // Preserve continuity between reference clocks. The deadline helper
+            // snaps the previous target to the new phase and bounds stale targets.
+            if (!g_panel.period) g_grid.last = 0;
+            VLOG("FG-V24 clock change: %s -> %s, period %llu ns", source24(prev),
+                 source24(source), (unsigned long long)g_panel.period);
+            if (prev == V24_ACTUAL && !g_refresh_n) g_refresh_n = 1;
+        }
+        atomic_store_explicit(&g_source24, source, memory_order_relaxed);
+    } else {
+        if (g_android24.pending) (void)vk24_android_poll(0);
+        vkpanel_seed(&g_panel, g_refresh_ns);
+        for (uint32_t i = 0; i < n; i++)
+            if (vkpanel_sample(&g_panel, pt[i].actualPresentTime) && !g_refresh_n) g_refresh_n = 1;
+        atomic_store_explicit(&g_source24, g_panel.period ? V24_ACTUAL : V24_WARM, memory_order_relaxed);
+    }
+    atomic_store_explicit(&g_panel_ns, g_panel.period, memory_order_relaxed);
+    atomic_store_explicit(&g_panel_seed, g_panel.seed, memory_order_relaxed);
+    fg_ids_summary(0);
 }
 
 // VK_SUBOPTIMAL_KHR: recreate when the window has a new size, or the surface a new rotation that pre-rotation can follow (the phone turned over: ROTATE_90 ↔ ROTATE_270).
@@ -951,7 +1001,7 @@ static void frame_rate(double period) {
     g_fps_set = fps; g_refresh_n = 1;   // the panel may switch within a few frames
 }
 void vka_present_rates(int *fps, double *hz) { if (fps) *fps = g_fps_set; if (hz) *hz = g_refresh_ns ? 1e9 / (double)g_refresh_ns : 0; }   // the pace line (vka_perf.c)
-static int g_fg_on;   // frame generation on (present thread): its generated frames follow the panel's refresh (vka_framegen.c), so the refresh is read on while it runs
+// g_fg_on is defined with the presentation clock.
 static void refresh_poll(void) {
     if (!V.display_timing || !vk.vkGetRefreshCycleDurationGOOGLE) return;
     // After a window frame rate change every 30 presents until 300; with frame generation on also every 240 after that (the panel may change on its own: LTPO, thermal)
@@ -963,7 +1013,7 @@ static void refresh_poll(void) {
     if (!vk.vkGetRefreshCycleDurationGOOGLE(V.dev, g_swap, &rc) && rc.refreshDuration && rc.refreshDuration != g_refresh_ns) {
         uint64_t a = rc.refreshDuration, b = g_refresh_ns, d = a > b ? a - b : b - a;
         if (b && d * 100 < b) g_refresh_ns = a;
-        else { VLOG("display refresh %.2f Hz", 1e9 / rc.refreshDuration); g_refresh_ns = rc.refreshDuration; g_last_desired = 0; g_grid.last = 0; }
+        else { VLOG("display refresh %.2f Hz", 1e9 / rc.refreshDuration); g_refresh_ns = rc.refreshDuration; clock_reset24(); }
     }
     if (g_refresh_n > 300) g_refresh_n = 0;   // settled
 }
@@ -1304,7 +1354,7 @@ void mtl_present_progress(uint64_t *queued, uint64_t *done) { pthread_mutex_lock
 int mtl_has_window(void) { return g_surf != VK_NULL_HANDLE; }
 int mtl_display_hz(void) { return !g_surf ? 0 : g_refresh_ns ? (int)(1e9 / g_refresh_ns + 0.5) : 60; }
 uint64_t vka_refresh_ns(void) { return g_refresh_ns; }   // the panel's refresh period (display timing; 0 = not known). Present thread
-uint64_t vka_fg_measured_refresh_ns(void) { return g_panel.period; }   // FG-V7: same measured period as the present grid; present thread only
+uint64_t vka_fg_measured_refresh_ns(void) { return g_clock_enabled24 ? g_clock24.actual.period : g_panel.period; }   // FG-V7: same measured period as the present grid; present thread only
 int mtl_fps_target(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_FPS"); v = e && (atoi(e) == 30 || atoi(e) == 60) ? atoi(e) : 60; } return v; }
 uint64_t mtl_drawable_ns_take(void) { uint64_t v = g_drawable_ns; g_drawable_ns = 0; return v; }
 void mtl_xv_window_tex(uint64_t serial) { (void)serial; }
@@ -1344,7 +1394,7 @@ void vka_panel_line(unsigned long long frame, const double *iv_ms, unsigned n, u
     else snprintf(comp, sizeof comp, "%s", rs < 0 ? "not in this build" : rs == 0 ? "pending" : rs == 2 ? "none" : "refused");
     VLOG("panel up to frame %llu: refresh %.3f ms (%.2f Hz, %s); acquire pacer %.3f ms a frame (%s); on-screen for 1 / 2 / 3 / 4+ refreshes: %u / %u / %u / %u frames, no timing %u, discarded %u; "
          "desired present times on the grid: %u of %u presents, %u started over late%s; companion %s",
-         frame, ref, 1000.0 / ref, p ? "measured" : seed ? "the driver's figure, not measured yet" : "not known, 60 Hz assumed", tick_ns / 1e6, src, h[1], h[2], h[3], h[4], none, gone,
+         frame, ref, 1000.0 / ref, p ? source24(atomic_load_explicit(&g_source24, memory_order_relaxed)) : seed ? "the driver's figure, not measured yet" : "not known, 60 Hz assumed", tick_ns / 1e6, src, h[1], h[2], h[3], h[4], none, gone,
          atomic_exchange_explicit(&g_grid_timed, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_presents, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_late, 0, memory_order_relaxed),
          VKA_ENV("DM_VK_PRESENT_GRID", 1) ? "" : " (DM_VK_PRESENT_GRID=0)", comp);
 }

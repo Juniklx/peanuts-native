@@ -35,6 +35,7 @@ static void fbl_pass_begin(void);   // PEANUTS: feedback loops (below, beside DY
 static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_filter = 1, g_pass_keep = 1, g_vb_filter = 1;   // g_prof: this draw is timed (vka_draw)
 // FG-V21: restore legacy draw hot-path gates without reverting modern resource resolution.
 static int g_stage_fast, g_stage_hot_v105, g_draw_env_snapshot;
+static int g_img_trace24;
 // FG-V23: replay thread only. Set 1 and the optional set 2 have independent
 // graphics/compute state. Never retain a binding across command buffers.
 typedef struct {
@@ -228,6 +229,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     drv_memo_reset();   // the last submission's scratch spans go with its fence
     vka_pso_key_begin();
     descriptor_begin_v23();
+    g_img_trace24 = VKA_ENV("DM_VK_FG_IMG_TRACE", 0) != 0;
     g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
     g_stage_hot_v105 = VKA_ENV("DM_VK_STAGE_HOT_V105", 0) != 0;
     g_draw_env_snapshot = VKA_ENV("DM_VK_DRAW_ENV_SNAPSHOT", 0) != 0;
@@ -3180,6 +3182,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     else { lok = 0; if (!vka_layout_of(sh, 0, &lay)) SKIP("draw skipped: no pipeline layout"); memcpy(lsh, sh, sizeof lsh); llay = lay; lok = 1; }
     // Images first used by this draw are made (cleared or uploaded) outside the render pass, then the pass opens over the bound targets
     PT(2);
+    // Reuse the existing draw sample. Include pending work even on unsampled draws.
+    uint64_t start24 = g_img_trace24 && g_prof ? g_pt_last : 0;
     walk_all(d, sh);
     {   // DM_VK_BIND_LOG: a draw whose vertex or pixel shader is one of those keys logs its stages' bindings too, as a dispatch does (the first 12 draws in all)
         // PEANUTS(upstream-candidate): the keys are parsed when a switch changes (vka_env_gen, as skip_fs), not read with getenv at every draw: that walk of the environment
@@ -3201,6 +3205,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     vktb_memo_reset(&g_tig);   // PEANUTS: this draw's answers (tbuf_img_gpu)
     // PEANUTS begin: BC alias writes a sampled texture needs are copied before the draw (PR #824)
     int images_pending = make_images(d, sh, 1);
+    uint64_t pending24 = g_img_trace24 && (images_pending || start24) ? cntvct() : 0;
     if (images_pending || vka_tex_bc_sync_any_pending()) {
         if (images_pending && make_sampled_images(sh, 1)) {   // (none without images_pending: make_images' test covers these bindings)
             if (R.on) vka_rp_end();   // sampled images that need first-use work are prepared outside the pass
@@ -3209,6 +3214,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         bc_sync_reads(sh, !images_pending && rp_keeps(rt, has_rt, sc, has_sc, d), "draw sampled texture");   // (images_pending: the pass ends below anyway, so its targets are copied too)
     }
     if (images_pending) { vka_rp_end(); make_images(d, sh, 0); }
+    uint64_t resolved24 = pending24 ? cntvct() : 0;
     // PEANUTS end
     if (vka_rs_on()) rs_fetch_fix(sh, d);   // PEANUTS: DM_RES_SCALE: a shader that fetches by pixel sees its 2D textures at one scale
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
@@ -3320,6 +3326,20 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (src1_used) VRED_ONCE("a SRC1 blend factor with no dual-source module (MOD_DUAL; the profile's dual_want.tsv) or no dualSrcBlend: the second source reads as zero");
 
     PT(3);
+    if (pending24) {
+        static unsigned reports;
+        static double us;
+        if (!us) us = tick_us();
+        uint64_t end24 = g_prof ? g_pt_last : cntvct();
+        if (reports < 80 && (end24 - (start24 ? start24 : pending24)) * us >= 2000.0) {
+            uint64_t vka_frame(void);
+            reports++;
+            VLOG("FG-V24 slow draw: frame %llu sampled %d pending %d scan %.3f ms prepare %.3f pass_key %.3f",
+                 (unsigned long long)vka_frame(), start24 != 0, images_pending,
+                 start24 ? (pending24 - start24) * us / 1000.0 : -1.0,
+                 (resolved24 - pending24) * us / 1000.0, (end24 - resolved24) * us / 1000.0);
+        }
+    }
     if (!mesh) vin_build_kept(d, sh[0], &k);
     PT(4);
     VkPipeline p = vka_gfx_pipeline(sh, &lay, &k);

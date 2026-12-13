@@ -2417,6 +2417,31 @@ static vka_img *img_create_gl(const tex_t *t, const vka_fmt *f) {
     return im;
 }
 // PEANUTS end
+// FG-V24: aggregate misses, including bursts of sub-5 ms allocations that
+// never reached the individual FG-V3 slow-image threshold. Protected by g_tmu.
+// Flush on the next first-use event. These are CPU times, not GPU timestamps.
+static void fg24_image_cost(uint64_t frame, uint64_t prune, uint64_t classify,
+                            uint64_t create, uint64_t init) {
+    static uint64_t last, totals[4];
+    static unsigned count, logged;
+    if (frame != last) {
+        uint64_t sum = totals[0] + totals[1] + totals[2] + totals[3];
+        if ((sum >= 5000000ull || count >= 32) && logged < 128) {
+            logged++;
+            VLOG("FG-V24 images: frame %llu attempts %u total %.3f ms prune %.3f classify %.3f create_bind %.3f init %.3f",
+                 (unsigned long long)last, count, sum / 1e6, totals[0] / 1e6,
+                 totals[1] / 1e6, totals[2] / 1e6, totals[3] / 1e6);
+        }
+        last = frame;
+        count = 0;
+        memset(totals, 0, sizeof totals);
+    }
+    count++;
+    totals[0] += prune;
+    totals[1] += classify;
+    totals[2] += create;
+    totals[3] += init;
+}
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
     if (!t || !t->serial || !vka_ok()) return NULL;
     pthread_mutex_lock(&g_tmu);
@@ -2521,6 +2546,8 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             uint64_t elapsed = now_ns() - t_new;
             atomic_fetch_add_explicit(&g_new_ns, elapsed, memory_order_relaxed);
             atomic_fetch_add_explicit(&g_new_n, 1, memory_order_relaxed);
+            if (trace_new) fg24_image_cost(vka_frame(), t_pruned - t_new,
+                    t_classified - t_pruned, t_created - t_classified, elapsed - (t_created - t_new));
             if (trace_new && elapsed >= 5000000ull) {
                 static unsigned logged_images;
                 if (logged_images < 128) {
