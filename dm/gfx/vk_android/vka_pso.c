@@ -2368,17 +2368,86 @@ static inline VkPipeline gval_use(gval *g) {
     return p;
 }
 static gval *last_g;   // PEANUTS: at file scope (was vka_gfx_pipeline's own): vka_gfx_pipeline_now makes the entry of the last lookup
+// FG-V22: replay thread only. Store map values, never a copy of the pipeline handle.
+// A linked pipeline can be replaced by its optimized counterpart between draws.
+enum { PSO_RECENT_MAX = 4 };
+typedef struct { gkey_full key; size_t len; gval *value; } pso_slot;
+static pso_slot pso_slots[PSO_RECENT_MAX], *pso_last;
+static unsigned pso_next;
+static int pso_fast, pso_ways = 1, pso_report;
+static unsigned long long pso_repeat, pso_recent, pso_full;
+
+void vka_pso_key_begin(void) {
+    static int initialized;
+    int fast = VKA_ENV("DM_VK_PSO_KEY_FAST", 0) != 0;
+    int ways = VKA_ENV("DM_VK_PSO_RECENT", 1) == PSO_RECENT_MAX ? PSO_RECENT_MAX : 1;
+    int report = VKA_ENV("DM_VK_PACE_LOG", 5000) > 0;
+    if (!initialized || fast != pso_fast || ways != pso_ways || report != pso_report) {
+        initialized = 1;
+        pso_fast = fast;
+        pso_ways = ways;
+        pso_report = report;
+        memset(pso_slots, 0, sizeof pso_slots);
+        pso_last = NULL;
+        last_g = NULL;
+        pso_next = 0;
+        pso_repeat = pso_recent = pso_full = 0;
+        VLOG("FG-V22 PSO: key_fast=%d recent=%d", fast, ways);
+    } else if (report && pso_repeat + pso_recent + pso_full >= 100000) {
+        VLOG("FG-V22 PSO lookups: last=%llu recent=%llu full=%llu", pso_repeat, pso_recent, pso_full);
+        pso_repeat = pso_recent = pso_full = 0;
+    }
+}
+
+static inline int pso_same(const pso_slot *e, vka_shader *const sh[VKA_NSTAGE],
+                           VkPipelineLayout layout, const vka_gkey *k, size_t len) {
+    return e->len == len && e->key.layout == layout
+        && !memcmp(e->key.sh, sh, sizeof e->key.sh)
+        && !memcmp(&e->key.k, k, len - offsetof(gkey_full, k));
+}
+
 VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k) {
-    static gkey_full fk, last;
-    // With vertex input dynamic state the key's static vertex input (va, vb: two thirds of it) stays zero: only what comes before it is hashed and compared with the
-    // previous draw's key (draws in a row often share their pipeline). The entry's pipeline is read at each draw: the optimized one replaces a linked one in place
+    static gkey_full fk;
+    static size_t previous_len;
     size_t len = k->vin_static ? sizeof fk : offsetof(gkey_full, k.va);
-    memset(&fk, 0, len);   // (the rest stays zero: vin_static is the device's, the same for every key)
-    memcpy(fk.sh, sh, sizeof fk.sh); fk.layout = lay->layout; memcpy(&fk.k, k, len - offsetof(gkey_full, k));
-    if (last_g && !memcmp(&fk, &last, len)) return gval_use(last_g);
+    if (pso_fast && pso_last && pso_same(pso_last, sh, lay->layout, k, len)) {
+        pso_repeat++;
+        return gval_use(last_g);
+    }
+    if (pso_ways == PSO_RECENT_MAX) {
+        for (unsigned i = 0; i < PSO_RECENT_MAX; ++i) {
+            pso_slot *e = &pso_slots[i];
+            if (e == pso_last || !e->value || !pso_same(e, sh, lay->layout, k, len)) continue;
+            // Keep gfx_obtain's wait/queue decisions for nonconsecutive pending work.
+            if (__atomic_load_n(&e->value->busy, __ATOMIC_ACQUIRE) ||
+                !__atomic_load_n(&e->value->p, __ATOMIC_ACQUIRE)) break;
+            pso_last = e;
+            last_g = e->value;
+            pso_recent++;
+            return gval_use(last_g);
+        }
+    }
+    // km_get compares the whole key, including a zero tail for dynamic vertex input.
+    if (previous_len != len) { memset(&fk, 0, sizeof fk); previous_len = len; }
+    memcpy(fk.sh, sh, sizeof fk.sh);
+    fk.layout = lay->layout;
+    memcpy(&fk.k, k, len - offsetof(gkey_full, k));
+    if (!pso_fast && pso_last && pso_last->len == len && !memcmp(&fk, &pso_last->key, len)) {
+        pso_repeat++;
+        return gval_use(last_g);
+    }
     int made;
     gval *g = gfx_obtain(&fk, fnv(&fk, len, 1469598103934665603ull), len, sh, lay, k, 0, &made);
-    memcpy(&last, &fk, len); last_g = g;
+    pso_full++;
+    last_g = g;
+    pso_last = NULL;
+    if (g) {
+        pso_slot *e = &pso_slots[pso_ways == 1 ? 0 : pso_next++ % PSO_RECENT_MAX];
+        memcpy(&e->key, &fk, len);
+        e->len = len;
+        e->value = g;
+        pso_last = e;
+    }
     return gval_use(g);
 }
 // PEANUTS begin: the pipeline of the last vka_gfx_pipeline call made now, on the frame path, when that call returned none because a background thread is to make it

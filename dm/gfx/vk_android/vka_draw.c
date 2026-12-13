@@ -184,6 +184,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     rp_miss_reset();
     { void vka_mem_rec_thread(void); vka_mem_rec_thread(); }   // the address lookups' cache outside TLS for the recording thread (vka_mem.c)
     drv_memo_reset();   // the last submission's scratch spans go with its fence
+    vka_pso_key_begin();
     g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
     g_stage_hot_v105 = VKA_ENV("DM_VK_STAGE_HOT_V105", 0) != 0;
     g_draw_env_snapshot = VKA_ENV("DM_VK_DRAW_ENV_SNAPSHOT", 0) != 0;

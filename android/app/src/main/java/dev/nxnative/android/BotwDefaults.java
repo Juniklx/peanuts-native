@@ -11,6 +11,12 @@ final class BotwDefaults {
         "DM_VK_BC4_R8_V95=1",
         "DM_VK_UI_ATLAS_2X_V96=1",
         "DM_VK_UI_ATLAS_SECONDARY_V100=1",
+        // FG-V22 experiment for BOTW. Explicit overrides still win.
+        "DM_VK_STAGE_FAST=1",
+        "DM_VK_STAGE_HOT_V105=1",
+        "DM_VK_DRAW_ENV_SNAPSHOT=1",
+        "DM_VK_PSO_KEY_FAST=1",
+        "DM_VK_PSO_RECENT=4",
         "DM_VK_CHUNK=125",
         "DM_VK_CHUNK_PASS=125",
         "DM_VK_PRUNE_MS=3",
