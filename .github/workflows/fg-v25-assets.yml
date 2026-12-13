@@ -1,0 +1,17 @@
+name: Inspect official FG-V25 packer
+on:
+  push:
+    branches: ['experimental/fg-v25-base-audit']
+    paths: ['.github/workflows/fg-v25-assets.yml']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check published APK names and hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api 'repos/igawa6/peanuts-native/releases?per_page=6' --jq '.[] | [.tag_name,.target_commitish,.published_at,.prerelease,(.assets[]|select(.name|endswith(".apk"))|.browser_download_url,.digest)] | @tsv'
