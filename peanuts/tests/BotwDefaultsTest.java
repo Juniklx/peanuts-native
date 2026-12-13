@@ -35,6 +35,8 @@ public final class BotwDefaultsTest {
         env.add("DM_VK_BOTW_TRACE_V29=0");check("0".equals(map(env).get("DM_VK_BOTW_TRACE_V29")));
         env.add("DM_BOTW_FIXED_V30=0");check("0".equals(map(env).get("DM_BOTW_FIXED_V30")));
         env.add("DM_VK_BOTW_RECOVER_V31=0");check("0".equals(map(env).get("DM_VK_BOTW_RECOVER_V31")));
+        check("3".equals(m.get("DM_VK_BOTW_TERRAIN_V32")));
+        env.add("DM_VK_BOTW_TERRAIN_V32=0");check("0".equals(map(env).get("DM_VK_BOTW_TERRAIN_V32")));
         File dir=Files.createTempDirectory("botw-defaults").toFile();
         try{
             env.clear();BotwDefaults.firmware("01007EF00011E000",dir,env);check(env.isEmpty());
