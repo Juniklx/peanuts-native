@@ -1,155 +1,21 @@
-name: PR 2353 isolated Fast Recovery APK
-
+name: PR 2353 Android build diagnostics
 on:
   push:
     branches: ['build/pr2353-fast-recovery']
-  workflow_dispatch:
-
 permissions:
-  contents: read
-
-concurrency:
-  group: pr2353-apk-${{ github.ref }}
-  cancel-in-progress: true
-
+  actions: read
 jobs:
-  apk:
-    if: github.repository == 'Juniklx/peanuts-native' && github.ref == 'refs/heads/build/pr2353-fast-recovery'
+  diagnose:
+    if: github.repository == 'Juniklx/peanuts-native'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      GAME: '01007EF00011E000'
-      SOURCE: '5e4926f597bbc7cfc669a0cf32cda49a59ba52e8'
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 4
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.SOURCE }}
-          fetch-depth: 2
-          persist-credentials: false
-
-      - name: Verify isolated source and run pacing tests
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE"
-          test "$(git rev-parse HEAD^)" = c149a92ad90102fcf05dfca98fffd29315e9a6aa
-          test "$(git rev-parse HEAD^{tree})" = 5e6cfbe93927c03800ca608353ecc951a68a1ff1
-          git show -s --format='%H %P %T'
-          git diff --check HEAD^ HEAD
-          python3 -m unittest discover -s peanuts/tests -p 'test_lsfg_stall_recovery.py' -v
-          make -C dm/host/tests android-fgpace
-          python3 dm/tools/docs_symptoms.py --check
-          python3 dm/tools/env_switches.py --check
-          python3 peanuts/scripts/docs_style.py HEAD^
-          sh peanuts/scripts/check-publish.sh HEAD^
-
-      - name: Android SDK and build prerequisites
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
-          python3 -m venv --system-site-packages "$RUNNER_TEMP/font-venv"
-          "$RUNNER_TEMP/font-venv/bin/python3" -m pip install --disable-pip-version-check 'fonttools==4.60.1'
-          echo "$RUNNER_TEMP/font-venv/bin" >> "$GITHUB_PATH"
-          sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(command -v sdkmanager)"; fi
-          "$sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
-          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/app/local.properties
-
-      - name: Recover verified upstream 0.2.1 packer stage
-        shell: bash
-        run: |
-          set -euo pipefail
-          apk="$RUNNER_TEMP/upstream.apk"
-          curl -fL --retry 3 -o "$apk" 'https://github.com/igawa6/peanuts-native/releases/download/v0.2.1-1/PeanutsNative-0.2.1.apk'
-          echo "715a6eef2aa655034e94e414733f5bcf12aff6f5eadedb26cdc1fb8b95bd23ba  $apk" | sha256sum -c -
-          stage="$RUNNER_TEMP/peanuts-pack-stage"
-          mkdir -p "$stage/lib" "$stage/python"
-          unzip -p "$apk" assets/pack/python.zip > "$RUNNER_TEMP/python.zip"
-          unzip -t "$RUNNER_TEMP/python.zip" >/dev/null
-          unzip -q "$RUNNER_TEMP/python.zip" -d "$stage/python"
-          for name in libpython3.14.so libnxpack.so libzbicdec.so libcra.so libdmsh_xlate.so libSPIRV-Tools-shared.so libdmsh_spvn.so libdmsh_rwspin.so libunoodle.so; do
-            unzip -p "$apk" "lib/arm64-v8a/$name" > "$stage/lib/$name"
-            test -s "$stage/lib/$name"
-          done
-          test -s "$stage/python/lib/python3.14/os.py"
-          test -s "$stage/python/lib/python3.14/site-packages/lz4/frame/_frame.cpython-314-aarch64-linux-android.so"
-          test -s "$stage/python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so"
-          python3 dm/gfx/tools/xlate_tree.py --check-lib "$stage/lib/libdmsh_xlate.so"
-          echo "NX_PACK_STAGE=$stage" >> "$GITHUB_ENV"
-
-      - name: Compile PR2353 Android APK
-        working-directory: android/app
-        shell: bash
-        run: |
-          set -euo pipefail
-          version_code=$((235300 + GITHUB_RUN_NUMBER))
-          echo "FG_VERSION_CODE=$version_code" >> "$GITHUB_ENV"
-          for attempt in 1 2 3; do
-            if ./gradlew --no-daemon --stacktrace \
-              -PnxGames="$GAME" \
-              -PnxApp=peanuts -PnxAppId=pr2353 \
-              -PnxVersion=0.2.1-PR2353 -PnxVersionCode="$version_code" \
-              '-PnxLabel=Peanuts Fast Recovery 2353' \
-              -PnxGenericHost=true -PnxLsfg=true -PnxKits=bundled \
-              -PnxPackStage="$NX_PACK_STAGE" apk 2>&1 | tee "$RUNNER_TEMP/pr2353-gradle.log"; then
-              break
-            fi
-            if [[ "$attempt" == 3 ]] || ! grep -Eq 'Received status code 429|429 Too Many Requests' "$RUNNER_TEMP/pr2353-gradle.log"; then exit 1; fi
-            sleep "$((attempt * 45))"
-          done
-          test -s out/nxnative-android-peanuts.apk
-          git diff --exit-code HEAD -- .
-
-      - name: Verify application and LSFG before signing
-        run: |
-          set -euo pipefail
-          apk=android/app/out/nxnative-android-peanuts.apk
-          badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")"
-          grep -F "package: name='dev.nxnative.android.pr2353'" <<< "$badging"
-          grep -F "versionCode='$FG_VERSION_CODE'" <<< "$badging"
-          grep -F "versionName='0.2.1-PR2353'" <<< "$badging"
-          unzip -p "$apk" lib/arm64-v8a/libnxhost.so > "$RUNNER_TEMP/host.so"
-          grep -aFq DM_LSFG_FAST_RECOVERY "$RUNNER_TEMP/host.so"
-          mkdir "$RUNNER_TEMP/result"
-          git show -s --format='Source %H%nParent %P%nTree %T' > "$RUNNER_TEMP/result/BUILD.txt"
-          printf 'Workflow %s\nPackage dev.nxnative.android.pr2353\nBOTW %s\nDM_LSFG_FAST_RECOVERY present\n' "$GITHUB_SHA" "$GAME" >> "$RUNNER_TEMP/result/BUILD.txt"
-
-      - name: Sign the isolated package and verify pinned certificate
+      - name: Summarize the failed compiler step
         env:
-          BOTW_DEBUG_KEYSTORE_B64: ${{ secrets.BOTW_DEBUG_KEYSTORE_B64 }}
-          BOTW_EXPECTED_SIGNER: ${{ vars.BOTW_EXPECTED_SIGNER_SHA256 }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ -n "$BOTW_DEBUG_KEYSTORE_B64" && "$BOTW_EXPECTED_SIGNER" =~ ^[0-9a-fA-F]{64}$ ]]
-          umask 077
-          store="$RUNNER_TEMP/pr2353.keystore"
-          trap 'rm -f "$store"' EXIT
-          printf '%s' "$BOTW_DEBUG_KEYSTORE_B64" | base64 -d > "$store"
-          unset BOTW_DEBUG_KEYSTORE_B64
-          actual="$(keytool -exportcert -keystore "$store" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)"
-          [[ "${actual,,}" == "${BOTW_EXPECTED_SIGNER,,}" ]]
-          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-          apk=Peanuts-FastRecovery-2353.apk
-          "$signer" sign --ks "$store" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false --out "$RUNNER_TEMP/result/$apk" android/app/out/nxnative-android-peanuts.apk
-          cd "$RUNNER_TEMP/result"
-          "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/cert.txt"
-          actual="$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' "$RUNNER_TEMP/cert.txt")"
-          [[ "${actual,,}" == "${BOTW_EXPECTED_SIGNER,,}" ]]
-          echo 'Permanent certificate SHA-256 verified' | tee -a BUILD.txt
-          sha256sum "$apk" | tee SHA256SUMS.txt
-          stat -c '%s bytes' "$apk" | tee -a BUILD.txt
-
-      - name: Upload verified signed APK
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: Peanuts-FastRecovery-2353-5e4926f
-          path: |
-            ${{ runner.temp }}/result/Peanuts-FastRecovery-2353.apk
-            ${{ runner.temp }}/result/BUILD.txt
-            ${{ runner.temp }}/result/SHA256SUMS.txt
-          retention-days: 7
-          if-no-files-found: error
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/151152374095/logs" > "$RUNNER_TEMP/compile.log"
+          grep -iE 'BUILD (SUCCESSFUL|FAILED)|^.{28,36}(diff --git|> |Caused by:|\* What went wrong:)|failure:|error:|fatal:|^.{28,36}FAILED:|[.]java:[0-9]+:|ninja: build stopped|CMake Error|Exception is:|Execution failed for task' "$RUNNER_TEMP/compile.log" | cut -c1-360 > "$RUNNER_TEMP/errors" || true
+          head -50 "$RUNNER_TEMP/errors"
+          tail -20 "$RUNNER_TEMP/errors"
