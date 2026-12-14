@@ -270,6 +270,15 @@ jobs:
           badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")"
           grep -F "package: name='dev.nxnative.android.botwcpudiag'" <<< "$badging"
           grep -F "versionCode='$FG_VERSION_CODE'" <<< "$badging"
+          grep -F "versionName='0.2.1-FG-V32.1'" <<< "$badging"
+          python3 - "$apk" <<'PYTHON'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              dex = b"".join(apk.read(p) for p in apk.namelist() if p.endswith(".dex"))
+          for token in ("Capturar diagnóstico LSFG", "Captura LSFG solicitada", "fgcapture\n"):
+              if token.encode("utf-8") not in dex:
+                  raise SystemExit("Missing LSFG capture UI or command in APK")
+          PYTHON
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > SIGNING.txt
           actual="$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' SIGNING.txt)"
           if [[ ! "$BOTW_EXPECTED_SIGNER" =~ ^[0-9a-fA-F]{64}$ || "${actual,,}" != "${BOTW_EXPECTED_SIGNER,,}" ]]; then
