@@ -54,8 +54,42 @@ int main(int argc,char **argv) {
             i+=count;
         }
         assert(cap==1 && queries==1 && taps==5 && sel==1 && keep==1);
-        if (argc==5) save(argv[1+j],p,len);
+        if (argc==5 || argc==9) save(argv[1+j],p,len);
         free(p);
     }
+    const uint64_t light[]={UINT64_C(0xaafe364101139e6e),UINT64_C(0x2cf39271f4d646f8),
+                            UINT64_C(0x5e6a5ab088691322),UINT64_C(0xce0c19a1911771bb)};
+    assert(!light34_rule(UINT64_C(0x7a8bb7784aec9536)).group);
+    assert(!light34_rule(UINT64_C(0x0eeb23f2b287a638)).group);
+    for (int j=0;j<4;j++) {
+        uint32_t input[256]; size_t n=sizeof src/4, len=0;
+        t33_rule rule=light34_rule(light[j]);
+        assert(!terrain33_rule(light[j]).group && !light34_rule(keys[j]).group);
+        assert(rule.group==1 && rule.side==96 && rule.binding==(j<2 ? 259u:258u));
+        memcpy(input,src,sizeof src);
+        for (size_t i=5;i<n;i+=input[i]>>16)
+            if ((input[i]&65535)==71 && input[i+1]==9 && input[i+2]==33) input[i+3]=259;
+        assert(!terrain33_patch(input,n,0,rule,&len,&st)); // array
+        for (size_t i=5;i<n;i+=input[i]>>16)
+            if ((input[i]&65535)==25) input[i+5]=0;
+        assert(!terrain33_patch(input,n,1,rule,&len,&st)); // different set
+        uint32_t *p=terrain33_patch(input,n,0,rule,&len,&st);
+        assert(p && st.sites==1 && !st.skipped);
+        unsigned side=0, eq=0, taps=0, other=0, select=0;
+        for (size_t i=5;i<len;i+=p[i]>>16) {
+            unsigned op=p[i]&65535;
+            if (op==43 && p[i+3]==96) side++;
+            if (op==170) eq++;
+            if (op==87 || op==88) {
+                if (p[i+3]==(j<2 ? 18u:20u)) taps++;
+                else other++;
+            }
+            if (op==169 && p[i+2]==(j<2 ? 19u:21u)) select++;
+        }
+        assert(side==1 && eq==2 && taps==5 && other==1 && select==1);
+        if (argc==9) save(argv[5+j],p,len);
+        free(p);
+    }
+    puts("FG-V34: four 96x96 lighting rules and isolation passed");
     puts("FG-V33: four fragment variants, mixed sizes, descriptor isolation and invalid input guards passed");
 }

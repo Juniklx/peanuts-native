@@ -4,14 +4,28 @@
 #pragma once
 #include "vka_terrain32.h"
 
-typedef struct { unsigned group, binding; } t33_rule;
+typedef struct { unsigned group, binding, side; } t33_rule;
 static inline t33_rule terrain33_rule(uint64_t key) {
     switch (key) {
-    case UINT64_C(0xef9e314de2941c4d): return (t33_rule){1,257};
-    case UINT64_C(0xeb0afe555b86da79): return (t33_rule){1,258};
+    case UINT64_C(0xef9e314de2941c4d): return (t33_rule){1,257,256};
+    case UINT64_C(0xeb0afe555b86da79): return (t33_rule){1,258,256};
     case UINT64_C(0x3b3a0fd3c9dc4abb):
-    case UINT64_C(0x9a08f70c2775ebe7): return (t33_rule){2,257};
-    default: return (t33_rule){0,0};
+    case UINT64_C(0x9a08f70c2775ebe7): return (t33_rule){2,257,256};
+    default: return (t33_rule){0,0,0};
+    }
+}
+
+// FG-V34: these lighting variants also run with the direct shadow comparison
+// draws suppressed. In the BOTW 1.9.0 trace each selected binding uses a single
+// 96x96 R16_UNORM image, linear min/mag, white border, comparison disabled.
+// Group 1 matches exactly one 2D size. Do not touch the D16 array or its copy.
+static inline t33_rule light34_rule(uint64_t key) {
+    switch (key) {
+    case UINT64_C(0xaafe364101139e6e):
+    case UINT64_C(0x2cf39271f4d646f8): return (t33_rule){1,259,96};
+    case UINT64_C(0x5e6a5ab088691322):
+    case UINT64_C(0xce0c19a1911771bb): return (t33_rule){1,258,96};
+    default: return (t33_rule){0,0,0};
     }
 }
 
@@ -20,13 +34,13 @@ typedef struct { uint32_t elem, count, image, coord; unsigned set_ok, target, va
 typedef struct { unsigned sites, skipped, fetches; } t33_report;
 #define T33(op,...) t32_emit(b,op,(const uint32_t[]){__VA_ARGS__},sizeof((const uint32_t[]){__VA_ARGS__})/sizeof(uint32_t))
 
-static inline void t33_declare(terrain32_builder *b, t33_types *t, unsigned rank) {
+static inline void t33_declare(terrain32_builder *b, t33_types *t, unsigned rank, unsigned side) {
     if (!t->ui) { t->ui=b->next++; T33(21,t->ui,32,0); }
     if (!t->dims) { t->dims=b->next++; T33(23,t->dims,t->ui,rank); }
     if (!t->boolean) { t->boolean=b->next++; T33(20,t->boolean); }
     if (!t->bool4) { t->bool4=b->next++; T33(23,t->bool4,t->boolean,4); }
     t->zero=b->next++; T33(43,t->ui,t->zero,0);
-    t->tile=b->next++; T33(43,t->ui,t->tile,256);
+    t->tile=b->next++; T33(43,t->ui,t->tile,side);
     b->zero=b->next++; T33(43,b->f,b->zero,0);
     b->half=b->next++; T33(43,b->f,b->half,0x3f000000);
     b->one=b->next++; T33(43,b->f,b->one,0x3f800000);
@@ -66,7 +80,7 @@ static inline void t33_sample(terrain32_builder *b, const t33_types *t, unsigned
 static inline uint32_t *terrain33_patch(const uint32_t *src, size_t n, unsigned set, t33_rule rule,
                                         size_t *written, t33_report *stats) {
     *written=0; *stats=(t33_report){0};
-    if (!rule.group || !src || n<6 || n>(1u<<22) || src[0]!=0x07230203 ||
+    if (!rule.group || !rule.side || !src || n<6 || n>(1u<<22) || src[0]!=0x07230203 ||
         !src[3] || src[3]>(1u<<20)) return NULL;
     uint32_t bound=src[3], rank=rule.group==1 ? 2 : 3;
     t33_id *id=calloc(bound,sizeof *id);
@@ -122,7 +136,7 @@ static inline uint32_t *terrain33_patch(const uint32_t *src, size_t n, unsigned 
             b->glsl=b->next++;
             T33(11,b->glsl,0x4c534c47u,0x6474732eu,0x3035342eu,0);
         }
-        if (i==fn) t33_declare(b,&t,rank);
+        if (i==fn) t33_declare(b,&t,rank,rule.side);
         if ((op==87 || op==88) && len>=5 && p[3]<bound && id[p[3]].image) {
             uint32_t ct=p[4]<bound ? id[p[4]].coord : 0;
             int supported=op==87 ? len==5 || (len==7 && p[5]==8)

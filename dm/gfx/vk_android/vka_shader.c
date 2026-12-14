@@ -647,12 +647,19 @@ static const csimg_ent *csimg_of(const vka_shlib *L, const dmsh_vk_entry *e) {
 // A library module's words. With the mesh draws drawn through compute (V.memu, vka_memu.c), a pixel shader of per-primitive inputs is only ever drawn behind the generated
 // vertex shader: every module of it is made from its words with those inputs flat (vka_memu_fs_flat), so the variants and retypes made from them are too
 #include "vka_terrain33.h"
-static void terrain33_apply(const dmsh_vk_entry *e, uint32_t **words, size_t *bytes) {
+static void r16_fragment_apply(const dmsh_vk_entry *e, uint32_t **words, size_t *bytes) {
     if (!e || e->stage!=DMSH_VK_STAGE_FS || !*words) return;
     t33_rule rule=terrain33_rule(e->key);
-    if (!rule.group) return;
-    const char *env=getenv("DM_VK_BOTW_TERRAIN_V33");
-    if (!env || env[0]<'1' || env[0]>'3' || env[1] || !(rule.group & (unsigned)(env[0]-'0'))) return;
+    int lighting=!rule.group;
+    if (lighting) {
+        rule=light34_rule(e->key);
+        if (!rule.group) return;
+        const char *env=getenv("DM_VK_BOTW_LIGHT_V34");
+        if (!env || strcmp(env,"1")) return;
+    } else {
+        const char *env=getenv("DM_VK_BOTW_TERRAIN_V33");
+        if (!env || env[0]<'1' || env[0]>'3' || env[1] || !(rule.group & (unsigned)(env[0]-'0'))) return;
+    }
     VkFormatProperties props;
     vk.vkGetPhysicalDeviceFormatProperties(V.pd,VK_FORMAT_R16_UNORM,&props);
     if (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) return;
@@ -660,8 +667,12 @@ static void terrain33_apply(const dmsh_vk_entry *e, uint32_t **words, size_t *by
     t33_report report;
     uint32_t *patched=terrain33_patch(*words,*bytes/4,DMSH_VK_SET_DRAW,rule,&n,&report);
     if (patched) { free(*words); *words=patched; *bytes=n*4; }
-    static _Atomic unsigned logs;
-    if (atomic_fetch_add(&logs,1)<64)
+    static _Atomic unsigned logs, light_logs;
+    if (lighting) {
+        if (atomic_fetch_add(&light_logs,1)<32)
+            VLOG("FG-V34 light: fs=%016llx side=%u binding=%u sites=%u skipped=%u fetches=%u applied=%d",
+                 (unsigned long long)e->key,rule.side,rule.binding,report.sites,report.skipped,report.fetches,patched!=NULL);
+    } else if (atomic_fetch_add(&logs,1)<64)
         VLOG("FG-V33 terrain: fs=%016llx group=%u binding=%u sites=%u skipped=%u fetches=%u applied=%d",
              (unsigned long long)e->key,rule.group,rule.binding,report.sites,report.skipped,report.fetches,patched!=NULL);
 }
@@ -704,7 +715,7 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
         else if (e2[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: per-primitive inputs not made flat (%s): its pipelines are refused", (unsigned long long)e->key, e2); }
     }
     terrain32_apply(e,&w,nb);
-    terrain33_apply(e,&w,nb);
+    r16_fragment_apply(e,&w,nb);
     return w;
 }
 // Turnip/A740 intermittently interpolates the Trails SC terrain normal sideways across 16-pixel squares. // PEANUTS (PR #164)
