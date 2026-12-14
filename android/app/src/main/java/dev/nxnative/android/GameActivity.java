@@ -168,8 +168,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         panel.onOpen = this::releaseGameInput;
         // The layout editor needs the whole screen: the panel closes, and Paused (over the controls: its first tap would continue the game) hides while it is open;
         // the game stays paused
-        controls.onEditStart = () -> { panel.close(); InGamePanel.closeOne(); pausedView.setVisibility(View.GONE); };
-        controls.onEditEnd = () -> { if (paused) pausedView.setVisibility(View.VISIBLE); };
+        controls.onEditStart = () -> {
+            panel.close(); InGamePanel.closeOne(); pausedView.setVisibility(View.GONE);
+            if (fgCaptureButton != null) fgCaptureButton.setVisibility(View.GONE);
+        };
+        controls.onEditEnd = () -> {
+            if (paused) pausedView.setVisibility(View.VISIBLE);
+            if (fgCaptureButton != null) fgCaptureButton.setVisibility(View.VISIBLE);
+        };
         // The panel's handle: an invisible strip along the right edge, from a sixth to a half of the way down (over the HUD rather than the controls), that opens the panel
         // on a swipe in from the edge (a tap goes nowhere: a stray touch near the edge does not open it). Under gesture navigation the system's own Back swipe from that
         // edge opens it too (onBackPressed). The one-time hint (panelHint) says so; TalkBack reads it as a button
@@ -262,6 +268,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         fpsBlock.inset(0, b[1], b[0]);
         margins(tag, a[0], a[1], 0);
         margins(fps, 0, b[1], b[0]);
+        if (fgCaptureButton != null)
+            margins(fgCaptureButton, 0, 0, Math.max(cr, Math.round(28 * getResources().getDisplayMetrics().density)));
         int[] c = OverlayInset.topLeft(bl == null ? 0 : bl.getRadius(), cl, 0);   // the log block, bottom left: sideways by the corner, up by the same as a top one down
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
         if (lp.leftMargin != c[0] || lp.bottomMargin != c[1]) { lp.leftMargin = c[0]; lp.bottomMargin = c[1]; overlay.requestLayout(); }
@@ -1257,12 +1265,50 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static String runCtl;
     private static boolean runFgCapturePad;
     private final FgCaptureChord fgCaptureChord = new FgCaptureChord();
+    // Independent of the virtual gamepad. The diagnostic button is above TouchControls but
+    // below menus, pause and loading covers, and never drawn into the captured Vulkan images.
+    private View fgCaptureButton;
+    private void attachFgCaptureButton() {
+        if (!runFgCapturePad || !live() || fgCaptureButton != null || dev.peanuts.build.ShaderCapture.active(this)) return;
+        float dp = getResources().getDisplayMetrics().density;
+        int size = Math.round(48 * dp), pad = Math.round(11 * dp);
+        android.widget.ImageButton camera = new android.widget.ImageButton(this);
+        camera.setContentDescription("Capturar diagnóstico LSFG");
+        camera.setImageResource(android.R.drawable.ic_menu_camera);
+        camera.setColorFilter(Color.WHITE);
+        camera.setPadding(pad, pad, pad, pad);
+        android.graphics.drawable.GradientDrawable disc = new android.graphics.drawable.GradientDrawable();
+        disc.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        disc.setColor(0x990d1721);
+        disc.setStroke(Math.max(1, Math.round(dp)), 0x99ffffff);
+        camera.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x66ffffff), disc, null));
+        camera.setOnClickListener(v -> {
+            if (!resumedNow || stopped || paused || controls.editing() || panel.isOpen() || prewarmCover != null) return;
+            requestFgCapture();
+        });
+        camera.setFocusable(false);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size, Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        lp.rightMargin = Math.round(28 * dp);   // clear of the 20 dp edge swipe
+        fgCaptureButton = camera;
+        rootView.addView(camera, rootView.indexOfChild(controls) + 1, lp);
+        camera.requestApplyInsets();
+    }
+
     private void requestFgCapture() {
         if (!runFgCapturePad || !live()) return;
+        if (Native.frameGenEnabled() <= 0) {
+            Toast.makeText(this, "Ative o Frame Generation para capturar", Toast.LENGTH_SHORT).show();
+            return;
+        }
         try (java.io.FileWriter w = new java.io.FileWriter(runCtl, true)) {
             w.write("fgcapture\n");
-            Toast.makeText(this, "LSFG capture requested", Toast.LENGTH_SHORT).show();
-        } catch (IOException e) { Native.note("[RED] FG-V18 capture request: " + e.getMessage()); }
+        } catch (IOException e) {
+            Native.note("[RED] FG-V18 capture request: " + e.getMessage());
+            Toast.makeText(this, "Falha ao solicitar captura LSFG", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Captura LSFG solicitada", Toast.LENGTH_SHORT).show();
     }
     /** A numeric switch's value as the host reads it: a number other than 0 is on */
     static boolean envOn(String v) { return envNum(v) != 0; }
@@ -1653,6 +1699,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     // ---- The host's side of the Activity: input devices, audio focus and route, motion, lifecycle ----
     private void hostSetup() {
+        attachFgCaptureButton();
         presentationDeadlineUpdate();   // PEANUTS: publish the initial display deadline once the host is ready
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(this, ui);

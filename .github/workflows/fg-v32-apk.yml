@@ -1,4 +1,4 @@
-name: FG-V32 Android APK (permanent signer)
+name: FG-V32.1 Android APK (permanent signer)
 
 on:
   push:
@@ -235,7 +235,7 @@ jobs:
           python3 dm/gfx/tools/xlate_tree.py --check-lib "$stage/lib/libdmsh_xlate.so"
           echo "NX_PACK_STAGE=$stage" >> "$GITHUB_ENV"
 
-      - name: Compile FG-V32 Android APK
+      - name: Compile FG-V32.1 Android APK
         working-directory: android/app
         shell: bash
         run: |
@@ -246,7 +246,7 @@ jobs:
             if ./gradlew --no-daemon --stacktrace \
               -PnxGames="$GAME" \
               -PnxApp=peanuts -PnxAppId=botwcpudiag \
-              -PnxVersion=0.2.1-FG-V32 -PnxVersionCode="$version_code" \
+              -PnxVersion=0.2.1-FG-V32.1 -PnxVersionCode="$version_code" \
               '-PnxLabel=Peanuts BOTW CPU Diagnostics' \
               -PnxGenericHost=true -PnxLsfg=true -PnxKits=bundled \
               -PnxPackStage="$NX_PACK_STAGE" apk 2>&1 | tee "$RUNNER_TEMP/fg-v32-gradle.log"; then
@@ -257,7 +257,7 @@ jobs:
           done
           test -s out/nxnative-android-peanuts.apk
           mkdir -p "$RUNNER_TEMP/fg-v32-artifacts"
-          cp out/nxnative-android-peanuts.apk "$RUNNER_TEMP/fg-v32-artifacts/PeanutsNative-0.2.1-FG-V32.apk"
+          cp out/nxnative-android-peanuts.apk "$RUNNER_TEMP/fg-v32-artifacts/PeanutsNative-0.2.1-FG-V32.1.apk"
 
       - name: Verify APK package, version and permanent certificate
         env:
@@ -266,7 +266,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/fg-v32-artifacts"
-          apk=PeanutsNative-0.2.1-FG-V32.apk
+          apk=PeanutsNative-0.2.1-FG-V32.1.apk
           badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")"
           grep -F "package: name='dev.nxnative.android.botwcpudiag'" <<< "$badging"
           grep -F "versionCode='$FG_VERSION_CODE'" <<< "$badging"
