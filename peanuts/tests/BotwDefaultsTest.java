@@ -40,6 +40,8 @@ public final class BotwDefaultsTest {
         check("3".equals(m.get("DM_VK_BOTW_TERRAIN_V33")));
         env.add("DM_VK_BOTW_TERRAIN_V33=0");check("0".equals(map(env).get("DM_VK_BOTW_TERRAIN_V33")));
         check("1".equals(m.get("DM_VK_BOTW_LIGHT_V34")));
+        check("1".equals(m.get("DM_VK_BOTW_SHRINE_V35")));
+        env.add("DM_VK_BOTW_SHRINE_V35=0");check("0".equals(map(env).get("DM_VK_BOTW_SHRINE_V35")));
         env.add("DM_VK_BOTW_LIGHT_V34=0");check("0".equals(map(env).get("DM_VK_BOTW_LIGHT_V34")));
         File dir=Files.createTempDirectory("botw-defaults").toFile();
         try{

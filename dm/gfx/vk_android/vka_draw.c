@@ -3409,6 +3409,24 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (vka_rs_on()) rs_fetch_fix(sh, d);   // PEANUTS: DM_RES_SCALE: a shader that fetches by pixel sees its 2D textures at one scale
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     if (R.on && UB.q.n && ub_hazard(d, sh, mesh, dw, di, mdi_n, mdi_st)) vka_rp_end();   // PEANUTS: bounded draw ranges
+    // PEANUTS begin: FG-V35. The shrine fragment reads its own colour attachments.
+    // Order prior draws before those reads. This does not order fragments within a draw.
+    if (!mesh && sh[1] && !d->rast_discard && sh[1]->key == 0x0bdc6f4d45124c83ULL &&
+        VKA_ENV("DM_VK_BOTW_SHRINE_V35", 0) == 1) {
+        const int split35 = !!R.on;
+        vka_rp_end(); // flush pending clears too, before comparing targets for the next pass
+        vka_barrier(g_cb);
+        static _Atomic int notes35;
+        if (atomic_fetch_add(&notes35, 1) < 8) {
+            unsigned inputs35 = 0;
+            for (int i = 0; i < g_wk.n[1]; ++i) {
+                unsigned b = g_wk.r[1][i].binding;
+                if (b >= 259 && b <= 261 && g_wk.r[1][i].tid > 0) inputs35 |= 1u << (b - 259);
+            }
+            VLOG("FG-V35 shrine: fs=0bdc6f4d45124c83 split=%d barrier=1 inputs259-261=%#x", split35, inputs35);
+        }
+    }
+    // PEANUTS end
     // PEANUTS(upstream-candidate) begin: reuse the attachment comparison and depth scan if the pass stays open
     int same_targets = R.on && rt_same(rt, has_rt, &R.rt, R.has_rt);
     uint64_t depth_checked_pass = UINT64_MAX;
