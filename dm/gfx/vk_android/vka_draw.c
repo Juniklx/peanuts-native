@@ -1983,6 +1983,15 @@ static int csa_find(uint16_t binding, uint16_t elem, VkImageView *v, VkFormat *f
     return 0;
 }
 // PEANUTS end
+// PEANUTS begin: FG-V36. Recording thread only, reset before each graphics draw.
+VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkFormat *actual);
+static struct {
+    unsigned mask;
+    int id[3];
+    VkImageView view[3];
+    VkFormat fmt[3];
+} g_shrine36;
+// PEANUTS end
 static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const vka_res *r, int n, int pool, c0_at *c0) {
     int tbuf_gw = vka_tex_gw_tbuf_pending(0, UINT64_MAX);   // PEANUTS(upstream-candidate)
     const unsigned diag = g_stage_fast ? g_stage_diag : 7u;
@@ -2056,6 +2065,22 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: case VK_DESCRIPTOR_TYPE_SAMPLER: case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; uint64_t ti_ = g_prof ? cntvct() : 0;
             VkImageView v = VK_NULL_HANDLE; VkSampler s = VK_NULL_HANDLE; VkImageLayout lay = VK_IMAGE_LAYOUT_GENERAL;
+            // PEANUTS begin: do not memoize a snapshot as the guest texture.
+            if (g_shrine36.mask && st == 1 && !storage && r[i].desc != VK_DESCRIPTOR_TYPE_SAMPLER &&
+                r[i].binding >= 259 && r[i].binding <= 261 && !r[i].elem && r[i].dim == 1) {
+                unsigned j = r[i].binding - 259;
+                if ((g_shrine36.mask & (1u << j)) && g_shrine36.id[j] == r[i].tid) {
+                    if (r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+                        if (r[i].sid) s = vka_samp_id_rec(r[i].sid, g_shrine36.fmt[j]);
+                        if (!s) s = vka_samp_default();
+                    }
+                    *ii = (VkDescriptorImageInfo){s, g_shrine36.view[j], lay};
+                    w->pImageInfo = ii;
+                    if (rs26.data) rs26_input(st, sh, &r[i]);
+                    break;
+                }
+            }
+            // PEANUTS end
             // PEANUTS begin: combined image+sampler descriptor memo fast path
             if (r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && (r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG) && r[i].tid > 0 && !g_rtl_pass && !tex_peek_any()
                 && vka_tex_img_samp_rec(r[i].tid, r[i].sid, g_cb, r[i].dim, g_bs_frame, g_bs_fence, &v, &s)) {
@@ -3409,21 +3434,30 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (vka_rs_on()) rs_fetch_fix(sh, d);   // PEANUTS: DM_RES_SCALE: a shader that fetches by pixel sees its 2D textures at one scale
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     if (R.on && UB.q.n && ub_hazard(d, sh, mesh, dw, di, mdi_n, mdi_st)) vka_rp_end();   // PEANUTS: bounded draw ranges
-    // PEANUTS begin: FG-V35. The shrine fragment reads its own colour attachments.
-    // Order prior draws before those reads. This does not order fragments within a draw.
-    if (!mesh && sh[1] && !d->rast_discard && sh[1]->key == 0x0bdc6f4d45124c83ULL &&
-        VKA_ENV("DM_VK_BOTW_SHRINE_V35", 0) == 1) {
-        const int split35 = !!R.on;
-        vka_rp_end(); // flush pending clears too, before comparing targets for the next pass
-        vka_barrier(g_cb);
-        static _Atomic int notes35;
-        if (atomic_fetch_add(&notes35, 1) < 8) {
-            unsigned inputs35 = 0;
+    // PEANUTS begin: FG-V36. Order prior writes, scratch reuse and subsequent reads.
+    g_shrine36.mask = 0;
+    if (!mesh && sh[1] && !d->rast_discard && sh[1]->key == 0x0bdc6f4d45124c83ULL) {
+        unsigned want = (unsigned)VKA_ENV("DM_VK_BOTW_SHRINE_V36", 0);
+        if (want && want <= 7) {
+            vka_rp_end();
+            vka_barrier(g_cb);
+            unsigned copied = 0;
             for (int i = 0; i < g_wk.n[1]; ++i) {
-                unsigned b = g_wk.r[1][i].binding;
-                if (b >= 259 && b <= 261 && g_wk.r[1][i].tid > 0) inputs35 |= 1u << (b - 259);
+                const vka_res *r = &g_wk.r[1][i];
+                if (r->binding < 259 || r->binding > 261 || r->elem || r->tid <= 0 || r->dim != 1 ||
+                    r->what != VKA_R_TEX || (r->desc != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER &&
+                    r->desc != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)) continue;
+                unsigned j = r->binding - 259;
+                if (!((want & ~copied) & (1u << j))) continue;
+                g_shrine36.id[j] = r->tid;
+                g_shrine36.view[j] = vka_shrine36_copy(r->tid, j, g_cb, &g_shrine36.fmt[j]);
+                if (g_shrine36.view[j]) copied |= 1u << j;
             }
-            VLOG("FG-V35 shrine: fs=0bdc6f4d45124c83 split=%d barrier=1 inputs259-261=%#x", split35, inputs35);
+            vka_barrier(g_cb);
+            if (copied == want) g_shrine36.mask = copied;
+            static _Atomic int notes36[2];
+            if (atomic_fetch_add(&notes36[copied != want], 1) < 8)
+                VLOG("FG-V36 shrine: requested=%u copied=%u active=%u", want, copied, g_shrine36.mask);
         }
     }
     // PEANUTS end
@@ -3576,7 +3610,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // DM_VK_INSTANCE: a direct indexed draw of one instance with only vertex and pixel shaders, their base modules and no retyped inputs may join the open run (its
     // instanced pipeline stays bound) or start one (decided at the sets, below)
     VkBuffer i_ib = VK_NULL_HANDLE; VkDeviceSize i_io = 0; VkIndexType i_it = VK_INDEX_TYPE_UINT16;
-    int icand = g_inst_on && !mesh && di && !di->ind && !expand && di->instances <= 1 && d->b.base_instance == 0 && sh[1] && !sh[2] && !sh[3] && !sh[4] && !d->rast_discard && !tfc /* PEANUTS: a capture is drawn alone */
+    int icand = !g_shrine36.mask && g_inst_on && !mesh && di && !di->ind && !expand && di->instances <= 1 && d->b.base_instance == 0 && sh[1] && !sh[2] && !sh[3] && !sh[4] && !d->rast_discard && !tfc /* PEANUTS: a capture is drawn alone */
                 && V.vin_dyn && !VI.instance_stream && V.max_vin_bindings > INST_BIND && V.props.limits.maxVertexInputAttributes > INST_LOC   // PEANUTS: bounded draw ranges
                 && !(k.vin_u | k.vin_s) && k.fs_variant == DMSH_VK_MOD_BASE && lay.push && vka_enc_on() && inst_ib(di, &i_ib, &i_io, &i_it);
     int ijoin = icand && RUN.open && p == RUN.base.p && DY.valid && DY.pipe == RUN.ipipe && vka_enc_total() == RUN.mark && inst_same_draw(&RUN.base, i_ib, i_io, i_it, di, d);

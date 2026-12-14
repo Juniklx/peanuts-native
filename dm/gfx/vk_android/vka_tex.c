@@ -4855,6 +4855,69 @@ static void csa_free(void *arg) {
     if (e->m.dm) vka_imem_free(&e->m);
     free(e);
 }
+// PEANUTS begin: FG-V36. Only the three single-level scene reads of the shrine.
+// Keep one image per binding. Retire resized images like the compute alias cache.
+typedef struct {
+    csa_res *res;
+    uint32_t w, h;
+    VkFormat fmt;
+    VkComponentMapping map;
+} shrine36_slot;
+static shrine36_slot g_shrine36_slots[3];
+VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkFormat *actual);
+VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkFormat *actual) {
+    if (slot >= 3 || id <= 0) return VK_NULL_HANDLE;
+    pthread_mutex_lock(&g_tmu);
+    treg_ent e = *treg_lookup(id);
+    pthread_mutex_unlock(&g_tmu);
+    static const unsigned formats[] = {0x38, 0x25, 0x3f};
+    if (!e.t.serial || e.img || (e.has_v && (e.v.set_target || e.v.set_layers || e.v.set_levels || e.v.set_format)) || e.t.d.target != NVN_TEXTURE_TARGET_2D ||
+        e.t.d.format != formats[slot] || treg_dead(id, &e)) return VK_NULL_HANDLE;
+    nvn_pool_use(1);
+    vka_img *im = vka_tex_get(&e.t, cb);
+    nvn_pool_use(0);
+    if (!im || !im->img || !im->inited || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+        im->levels != 1 || im->layers != 1 || im->samples > 1 || im->base || im->lvk ||
+        !(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+        return VK_NULL_HANDLE;
+    const VkFormat fmt = view_fmt(&e, im).view;
+    if ((fmt != im->f.vk && fmt != srgb_twin(im->f.vk)) ||
+        !(feats(fmt) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) || !(feats(fmt) & VK_FORMAT_FEATURE_TRANSFER_DST_BIT))
+        return VK_NULL_HANDLE;
+    VkComponentMapping map = {0};
+    if (e.has_v && e.v.set_swizzle) map = (VkComponentMapping){swz1(e.v.swz[0]), swz1(e.v.swz[1]), swz1(e.v.swz[2]), swz1(e.v.swz[3])};
+    else if (e.t.set_swz) map = (VkComponentMapping){swz1(e.t.swz & 7), swz1(e.t.swz >> 3 & 7),
+        swz1(e.t.swz >> 6 & 7), swz1(e.t.swz >> 9 & 7)};
+    const uint32_t w = im->w, h = im->h;
+    shrine36_slot *s = &g_shrine36_slots[slot];
+    if (!s->res || s->w != w || s->h != h || s->fmt != fmt || memcmp(&map, &s->map, sizeof map)) {
+        csa_res *n = calloc(1, sizeof *n);
+        if (!n) return VK_NULL_HANDLE;
+        VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+            .format = fmt, .extent = {w,h,1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+            .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+        VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &n->img);
+        VkMemoryRequirements mr = {0};
+        if (!r) vk.vkGetImageMemoryRequirements(V.dev, n->img, &mr);
+        uint32_t mt = !r ? vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0) : UINT32_MAX;
+        if (!r && mt == UINT32_MAX) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        if (!r) r = vka_imem_bind(n->img, mt, &mr, &n->m);
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = n->img,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fmt, .components = map,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+        if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, &n->view);
+        if (r) { csa_free(n); return VK_NULL_HANDLE; }
+        vka_img_barrier(cb, n->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        if (s->res) vka_after(vka_fence_last()+1, csa_free, s->res);
+        *s = (shrine36_slot){n,w,h,fmt,map};
+    }
+    VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},
+                      {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{w,h,1}};
+    vk.vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, s->res->img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    *actual = fmt;
+    return s->res->view;
+}
+// PEANUTS end
 // Copies a read-only compute storage subresource into a cached scratch image when it aliases a written storage binding.
 VkImageView vka_tex_alias_copy(int id, VkCommandBuffer cb, uint8_t dim, uint32_t *used_slots, VkFormat *actual) {
     pthread_mutex_lock(&g_tmu);
