@@ -20,6 +20,7 @@ final class BotwDefaults {
         "DM_VK_POOL_BIND_MEMO=1",
         "DM_VK_WALK_SIMPLE=1",
         "DM_VK_BOTW_TERRAIN_V32=3",
+        "DM_VK_BOTW_TERRAIN_V33=3",
         "DM_VK_BOTW_RECOVER_V31=1",
         "DM_BOTW_FIXED_V30=1",
         "DM_VK_BOTW_TRACE_V29=1",

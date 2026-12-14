@@ -50,21 +50,9 @@ static inline uint32_t t32_mix(terrain32_builder *b, uint32_t t, uint32_t a, uin
     T32_EMIT(129,t,id,a,step); // OpFAdd
     return id;
 }
-static inline void t32_sample(terrain32_builder *b, const uint32_t *p, unsigned bind, uint32_t coord_type) {
-    uint32_t f=b->f, size=b->small, lod=b->zero;
-    // R16 has four levels (1024, 512, 256, 128), RGBA16 one (256).
-    // Nearest mip with zero bias, clamp to the view. Snap the taps to
-    // texel centres so the sampler still handles boundary wrap and layer.
-    if (bind==1) {
-        uint32_t shifted=t32_binary(b,131,f,p[6],b->half);
-        uint32_t clamped=b->next++;
-        T32_EMIT(12,f,clamped,b->glsl,43,shifted,b->zero,b->three); // FClamp
-        lod=b->next++;
-        T32_EMIT(12,f,lod,b->glsl,9,clamped); // Ceil
-        uint32_t factor=b->next++;
-        T32_EMIT(12,f,factor,b->glsl,29,lod); // Exp2
-        size=t32_binary(b,136,f,b->large,factor);
-    }
+// Four centre taps shared by the vertex consumer and the terrain preparation passes.
+static inline void t32_bilerp(terrain32_builder *b, const uint32_t *p, uint32_t coord_type, uint32_t size, uint32_t lod) {
+    uint32_t f=b->f;
     uint32_t pos[2][2], w[2], taps[4];
     for (unsigned axis=0; axis<2; axis++) {
         uint32_t u=b->next++;
@@ -90,6 +78,24 @@ static inline void t32_sample(terrain32_builder *b, const uint32_t *p, unsigned 
     uint32_t lo=t32_mix(b,p[1],taps[0],taps[1],w[0],b->next++);
     uint32_t hi=t32_mix(b,p[1],taps[2],taps[3],w[0],b->next++);
     t32_mix(b,p[1],lo,hi,w[1],p[2]);
+}
+
+static inline void t32_sample(terrain32_builder *b, const uint32_t *p, unsigned bind, uint32_t coord_type) {
+    uint32_t f=b->f, size=b->small, lod=b->zero;
+    // R16 has four levels (1024, 512, 256, 128), RGBA16 one (256).
+    // Nearest mip with zero bias, clamp to the view. Snap the taps to
+    // texel centres so the sampler still handles boundary wrap and layer.
+    if (bind==1) {
+        uint32_t shifted=t32_binary(b,131,f,p[6],b->half);
+        uint32_t clamped=b->next++;
+        T32_EMIT(12,f,clamped,b->glsl,43,shifted,b->zero,b->three); // FClamp
+        lod=b->next++;
+        T32_EMIT(12,f,lod,b->glsl,9,clamped); // Ceil
+        uint32_t factor=b->next++;
+        T32_EMIT(12,f,factor,b->glsl,29,lod); // Exp2
+        size=t32_binary(b,136,f,b->large,factor);
+    }
+    t32_bilerp(b,p,coord_type,size,lod);
 }
 
 typedef struct { uint32_t type, elem, binding, length; unsigned set_ok, sampled, variable; } t32_id;
