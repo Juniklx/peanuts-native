@@ -3,6 +3,12 @@ name: FG-V32.1 Android APK (permanent signer)
 on:
   push:
     branches: ['experimental/fg-v32-1']
+    paths:
+      - 'dm/**'
+      - 'android/**'
+      - 'peanuts/tests/**'
+      - 'peanuts-docs/reference/env_switches.tsv'
+      - '.github/workflows/fg-v32-1-apk.yml'
   workflow_dispatch:
 
 permissions:
