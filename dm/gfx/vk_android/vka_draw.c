@@ -1985,12 +1985,20 @@ static int csa_find(uint16_t binding, uint16_t elem, VkImageView *v, VkFormat *f
 // PEANUTS end
 // PEANUTS begin: FG-V36. Recording thread only, reset before each graphics draw.
 VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkFormat *actual);
-static struct {
+typedef struct {
     unsigned mask;
     int id[3];
     VkImageView view[3];
     VkFormat fmt[3];
-} g_shrine36;
+} scene_reads;
+static scene_reads g_shrine36;
+static unsigned g_ground37_layout;
+// Map bindings to the same three scene images for both terrain variants.
+static int scene_index(unsigned layout, unsigned b) {
+    if (!layout) return b >= 259 && b <= 261 ? (int)b - 259 : -1;
+    if (layout == 1) return b == 263 ? 0 : b == 261 ? 1 : b == 262 ? 2 : -1;
+    return b == 264 ? 0 : b == 263 ? 1 : b == 262 ? 2 : -1;
+}
 // PEANUTS end
 static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const vka_res *r, int n, int pool, c0_at *c0) {
     int tbuf_gw = vka_tex_gw_tbuf_pending(0, UINT64_MAX);   // PEANUTS(upstream-candidate)
@@ -2067,9 +2075,9 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             VkImageView v = VK_NULL_HANDLE; VkSampler s = VK_NULL_HANDLE; VkImageLayout lay = VK_IMAGE_LAYOUT_GENERAL;
             // PEANUTS begin: do not memoize a snapshot as the guest texture.
             if (g_shrine36.mask && st == 1 && !storage && r[i].desc != VK_DESCRIPTOR_TYPE_SAMPLER &&
-                r[i].binding >= 259 && r[i].binding <= 261 && !r[i].elem && r[i].dim == 1) {
-                unsigned j = r[i].binding - 259;
-                if ((g_shrine36.mask & (1u << j)) && g_shrine36.id[j] == r[i].tid) {
+                !r[i].elem && r[i].dim == 1) {
+                int j = scene_index(g_ground37_layout, r[i].binding);
+                if (j >= 0 && (g_shrine36.mask & (1u << j)) && g_shrine36.id[j] == r[i].tid) {
                     if (r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
                         if (r[i].sid) s = vka_samp_id_rec(r[i].sid, g_shrine36.fmt[j]);
                         if (!s) s = vka_samp_default();
@@ -3435,7 +3443,70 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     if (R.on && UB.q.n && ub_hazard(d, sh, mesh, dw, di, mdi_n, mdi_st)) vka_rp_end();   // PEANUTS: bounded draw ranges
     // PEANUTS begin: FG-V36. Order prior writes, scratch reuse and subsequent reads.
+    // FG-V37: one snapshot per uninterrupted group with the same inputs in a pass.
+    // Never reuse across another draw family, frame, command buffer or pass.
+    static struct {
+        scene_reads reads;
+        uint64_t frame, pass;
+        VkCommandBuffer cb;
+        unsigned attempts;
+    } ground37;
+    g_ground37_layout = 0;
+    if (!mesh && sh[1] && !d->rast_discard) {
+        if (sh[1]->key == 0x7636e1d2542c221aULL) g_ground37_layout = 1;
+        if (sh[1]->key == 0xeadbb36f187df11eULL) g_ground37_layout = 2;
+    }
+    if (!g_ground37_layout) ground37.reads.mask = 0;
     g_shrine36.mask = 0;
+    if (g_ground37_layout) {
+        uint64_t vka_frame(void);
+        uint64_t frame37 = vka_frame();
+        if (ground37.frame != frame37) {
+            ground37.frame = frame37;
+            ground37.attempts = ground37.reads.mask = 0;
+        }
+        unsigned want37 = (unsigned)VKA_ENV("DM_VK_BOTW_GROUND_V37", 0);
+        if (want37 && want37 <= 7) {
+            scene_reads cur = {0};
+            unsigned found = 0, copied = 0;
+            for (int i = 0; i < g_wk.n[1]; ++i) {
+                const vka_res *r = &g_wk.r[1][i];
+                int j = scene_index(g_ground37_layout, r->binding);
+                if (j < 0 || r->elem || r->tid <= 0 || r->dim != 1 || r->what != VKA_R_TEX ||
+                    (r->desc != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && r->desc != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)) continue;
+                cur.id[j] = r->tid;
+                found |= 1u << j;
+            }
+            int reuse = R.on && ground37.reads.mask == want37 && ground37.pass == vka_n_rp &&
+                ground37.cb == g_cb && !memcmp(cur.id, ground37.reads.id, sizeof cur.id) &&
+                rt_same(rt, has_rt, &R.rt, R.has_rt);
+            if (reuse) {
+                g_shrine36 = ground37.reads;
+            } else {
+                ground37.reads.mask = 0;
+                if ((found & want37) == want37 && ground37.attempts < 4) {
+                    ++ground37.attempts;
+                    vka_rp_end();
+                    vka_barrier(g_cb);
+                    for (unsigned j = 0; j < 3; ++j) if (want37 & (1u << j)) {
+                        cur.view[j] = vka_shrine36_copy(cur.id[j], 3+j, g_cb, &cur.fmt[j]);
+                        if (cur.view[j]) copied |= 1u << j;
+                    }
+                    vka_barrier(g_cb);
+                    if (copied == want37) {
+                        cur.mask = copied;
+                        g_shrine36 = ground37.reads = cur;
+                        ground37.cb = g_cb;
+                        ground37.pass = vka_n_rp + 1;
+                    }
+                }
+            }
+            static _Atomic int notes37[2][3];
+            if (atomic_fetch_add(&notes37[g_ground37_layout-1][reuse ? 1 : g_shrine36.mask ? 0 : 2], 1) < 5)
+                VLOG("FG-V37 terrain: fs=%016llx frame=%llu requested=%u found=%u copied=%u active=%u reuse=%d attempts=%u",
+                    (unsigned long long)sh[1]->key, (unsigned long long)frame37, want37, found, copied, g_shrine36.mask, reuse, ground37.attempts);
+        } else ground37.reads.mask = 0;
+    }
     if (!mesh && sh[1] && !d->rast_discard && sh[1]->key == 0x0bdc6f4d45124c83ULL) {
         unsigned want = (unsigned)VKA_ENV("DM_VK_BOTW_SHRINE_V36", 0);
         if (want && want <= 7) {

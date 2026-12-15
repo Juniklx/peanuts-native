@@ -4855,7 +4855,7 @@ static void csa_free(void *arg) {
     if (e->m.dm) vka_imem_free(&e->m);
     free(e);
 }
-// PEANUTS begin: FG-V36. Only the three single-level scene reads of the shrine.
+// PEANUTS begin: FG-V36. Slots 0-2 for the shrine, 3-5 for FG-V37 terrain.
 // Keep one image per binding. Retire resized images like the compute alias cache.
 typedef struct {
     csa_res *res;
@@ -4863,22 +4863,24 @@ typedef struct {
     VkFormat fmt;
     VkComponentMapping map;
 } shrine36_slot;
-static shrine36_slot g_shrine36_slots[3];
+static shrine36_slot g_shrine36_slots[6];
 VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkFormat *actual);
 VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkFormat *actual) {
-    if (slot >= 3 || id <= 0) return VK_NULL_HANDLE;
+    if (slot >= 6 || id <= 0) return VK_NULL_HANDLE;
     pthread_mutex_lock(&g_tmu);
     treg_ent e = *treg_lookup(id);
     pthread_mutex_unlock(&g_tmu);
     static const unsigned formats[] = {0x38, 0x25, 0x3f};
     if (!e.t.serial || e.img || (e.has_v && (e.v.set_target || e.v.set_layers || e.v.set_levels || e.v.set_format)) || e.t.d.target != NVN_TEXTURE_TARGET_2D ||
-        e.t.d.format != formats[slot] || treg_dead(id, &e)) return VK_NULL_HANDLE;
+        (slot < 3 && e.t.d.format != formats[slot]) || treg_dead(id, &e)) return VK_NULL_HANDLE;
     nvn_pool_use(1);
     vka_img *im = vka_tex_get(&e.t, cb);
     nvn_pool_use(0);
     if (!im || !im->img || !im->inited || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
         im->levels != 1 || im->layers != 1 || im->samples > 1 || im->base || im->lvk ||
         !(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+        return VK_NULL_HANDLE;
+    if (slot >= 3 && im->f.vk != (slot == 5 ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM))
         return VK_NULL_HANDLE;
     const VkFormat fmt = view_fmt(&e, im).view;
     if ((fmt != im->f.vk && fmt != srgb_twin(im->f.vk)) ||

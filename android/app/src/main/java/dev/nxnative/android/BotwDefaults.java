@@ -23,6 +23,7 @@ final class BotwDefaults {
         "DM_VK_BOTW_TERRAIN_V33=3",
         "DM_VK_BOTW_LIGHT_V34=1",
         "DM_VK_BOTW_SHRINE_V36=7",
+        "DM_VK_BOTW_GROUND_V37=7",
         "DM_VK_BOTW_RECOVER_V31=1",
         "DM_BOTW_FIXED_V30=1",
         "DM_VK_BOTW_TRACE_V29=1",
