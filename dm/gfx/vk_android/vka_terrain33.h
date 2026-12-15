@@ -29,6 +29,18 @@ static inline t33_rule light34_rule(uint64_t key) {
     }
 }
 
+// FG-V38: bindings observed during rain. Keep the separate 448x448
+// shadow input untouched even when it also uses R16_UNORM.
+static inline t33_rule rain38_rule(uint64_t key) {
+    switch (key) {
+    case UINT64_C(0x7b67ec50b3fd034c):
+    case UINT64_C(0x89c4fd9e9e4f3990):
+    case UINT64_C(0xf7ae566954720d53): return (t33_rule){1,259,96};
+    case UINT64_C(0x87ace655ef1c9d07): return (t33_rule){1,260,96};
+    default: return (t33_rule){0,0,0};
+    }
+}
+
 typedef struct { uint32_t ui, dims, boolean, bool4, zero, tile; } t33_types;
 typedef struct { uint32_t elem, count, image, coord; unsigned set_ok, target, variable; } t33_id;
 typedef struct { unsigned sites, skipped, fetches; } t33_report;

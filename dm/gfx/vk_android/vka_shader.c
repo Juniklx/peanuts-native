@@ -650,11 +650,12 @@ static const csimg_ent *csimg_of(const vka_shlib *L, const dmsh_vk_entry *e) {
 static void r16_fragment_apply(const dmsh_vk_entry *e, uint32_t **words, size_t *bytes) {
     if (!e || e->stage!=DMSH_VK_STAGE_FS || !*words) return;
     t33_rule rule=terrain33_rule(e->key);
-    int lighting=!rule.group;
+    int lighting=!rule.group, rain=0;
     if (lighting) {
         rule=light34_rule(e->key);
+        if (!rule.group) { rule=rain38_rule(e->key); rain=1; }
         if (!rule.group) return;
-        const char *env=getenv("DM_VK_BOTW_LIGHT_V34");
+        const char *env=getenv(rain ? "DM_VK_BOTW_RAIN_V38" : "DM_VK_BOTW_LIGHT_V34");
         if (!env || strcmp(env,"1")) return;
     } else {
         const char *env=getenv("DM_VK_BOTW_TERRAIN_V33");
@@ -667,8 +668,12 @@ static void r16_fragment_apply(const dmsh_vk_entry *e, uint32_t **words, size_t 
     t33_report report;
     uint32_t *patched=terrain33_patch(*words,*bytes/4,DMSH_VK_SET_DRAW,rule,&n,&report);
     if (patched) { free(*words); *words=patched; *bytes=n*4; }
-    static _Atomic unsigned logs, light_logs;
-    if (lighting) {
+    static _Atomic unsigned logs, light_logs, rain_logs;
+    if (rain) {
+        if (atomic_fetch_add(&rain_logs,1)<32)
+            VLOG("FG-V38 rain: fs=%016llx side=%u binding=%u sites=%u skipped=%u fetches=%u applied=%d",
+                 (unsigned long long)e->key,rule.side,rule.binding,report.sites,report.skipped,report.fetches,patched!=NULL);
+    } else if (lighting) {
         if (atomic_fetch_add(&light_logs,1)<32)
             VLOG("FG-V34 light: fs=%016llx side=%u binding=%u sites=%u skipped=%u fetches=%u applied=%d",
                  (unsigned long long)e->key,rule.side,rule.binding,report.sites,report.skipped,report.fetches,patched!=NULL);
