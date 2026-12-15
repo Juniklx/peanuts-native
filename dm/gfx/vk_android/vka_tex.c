@@ -2970,6 +2970,7 @@ static int img_own(vka_img *im, VkCommandBuffer cb);
 #include "vka_bc4_r8_v95.h"
 #include "vka_mask2x_v96.h"
 #include "vka_ui39.h"
+#include "vka_ui40.h"
 // Four immutable content-keyed comparison images at most. Keep them alive
 // for process lifetime, since recorded descriptors may still refer to them.
 // V100: same BC4 coverage decoder, with explicit block-aligned dimensions.
@@ -2984,36 +2985,46 @@ static uint64_t v95_content_hash(const uint8_t *p,size_t n) {
     return h;
 }
 #define V95_SLOTS 4
-static struct { VkImage image; VkImageView view; vka_imem mem; uint64_t hash;
-    uint8_t *source; unsigned scale, width; _Atomic unsigned selected; } g_v95[V95_SLOTS];
+// Separate slot and byte budgets. Immutable images stay valid for recorded draws.
+#define UI40_SLOTS 96
+_Static_assert(V95_SLOTS+UI40_SLOTS<=UINT8_MAX,"UI slot overflow");
+static uint64_t g_ui40_bytes;
+static struct { VkImageView view[2]; VkComponentMapping map[2]; } g_ui40[UI40_SLOTS];
+static struct { VkImage image; VkImageView view; vka_imem mem; uint64_t hash; VkFormat original;
+    uint8_t *source; unsigned scale, width; _Atomic unsigned selected; } g_v95[V95_SLOTS+UI40_SLOTS];
 static uint64_t g_v95_bytes;
 static void v95_atlas_try(vka_img *im,const tex_t *t,VkCommandBuffer cb,unsigned scale,int mode39) {
-    if(!VKA_ENV("DM_VK_BC4_R8_V95",0) || !cb || !t->mem ||
+    const int small=im->h!=1024;
+    const int bc4=t->d.format==0x49;
+    if((!small && !VKA_ENV("DM_VK_BC4_R8_V95",0)) || !cb || !t->mem ||
        im->mode!=ST_FILL || im->track || im->gpu_owned || im->vpool || im->rs ||
        im->vtrack || im->gl_ahb || im->lvk || im->depth!=1 ||
        im->rsc || im->par || im->nkids || im->base || im->is_video ||
-       (im->w!=512 && !(im->w==256 && VKA_ENV("DM_VK_UI_ATLAS_SECONDARY_V100",0))) ||
-       im->h!=1024 || im->levels!=1 || im->layers!=1 || im->samples!=1 ||
-       im->f.vk!=VK_FORMAT_BC4_UNORM_BLOCK || t->d.format!=0x49 ||
+       (!small && (im->w!=512 && !(im->w==256 && VKA_ENV("DM_VK_UI_ATLAS_SECONDARY_V100",0)))) ||
+       im->levels!=1 || im->layers!=1 || im->samples!=1 ||
+       (!small && !bc4) || im->f.vk!=(bc4 ? VK_FORMAT_BC4_UNORM_BLOCK : VK_FORMAT_R8_UNORM) ||
+       (small && (t->d.width!=im->w || t->d.height!=im->h || t->d.levels!=1 || t->d.depth!=1)) ||
        t->d.target!=NVN_TEXTURE_TARGET_2D || t->d.flags!=0x4 ||
        VKA_ENV("DM_VK_POOL_SLOT_BIND",0)) return;
     const unsigned width=im->w;
-    const size_t PIX=(size_t)width*1024, RAW=PIX/2;
-    unsigned aw=width*scale, ah=1024*scale;
+    const size_t PIX=(size_t)width*im->h, RAW=bc4 ? PIX/2 : PIX;
+    unsigned begin=small ? V95_SLOTS : 0, end=small ? V95_SLOTS+UI40_SLOTS : V95_SLOTS;
+    uint64_t *used=small ? &g_ui40_bytes : &g_v95_bytes;
+    unsigned aw=width*scale, ah=im->h*scale;
     size_t pixels=(size_t)aw*ah;
     uint8_t *raw=malloc(RAW);
     if(!raw) return;
-    if(nvn_deswizzle(&t->d,0,0,t->mem,raw,width*2)) { free(raw); return; }
+    if(nvn_deswizzle(&t->d,0,0,t->mem,raw,bc4 ? width*2 : width)) { free(raw); return; }
     uint64_t hash=v95_content_hash(raw,RAW);
-    unsigned idx=V95_SLOTS;
-    for(unsigned i=0;i<V95_SLOTS;i++) {
-        if(g_v95[i].view && g_v95[i].scale==scale && g_v95[i].width==width && g_v95[i].hash==hash && !memcmp(g_v95[i].source,raw,RAW)) {
+    unsigned idx=end;
+    for(unsigned i=begin;i<end;i++) {
+        if(g_v95[i].image && g_v95[i].original==im->f.vk && g_v95[i].scale==scale && g_v95[i].width==width && g_v95[i].hash==hash && !memcmp(g_v95[i].source,raw,RAW)) {
             im->v95_atlas=(uint8_t)(i+1); free(raw);
             atomic_fetch_add_explicit(&g_tgen,1,memory_order_release); return;
         }
-        if(!g_v95[i].image && idx==V95_SLOTS) idx=i;
+        if(!g_v95[i].image && idx==end) idx=i;
     }
-    if(idx==V95_SLOTS) { free(raw); return; }
+    if(idx==end) { free(raw); return; }
     VkFormat fmt=VK_FORMAT_R8_UNORM;
     VkFormatFeatureFlags ff=feats(fmt);
     if(!(ff&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) || !(ff&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) { free(raw); return; }
@@ -3025,8 +3036,8 @@ static void v95_atlas_try(vka_img *im,const tex_t *t,VkCommandBuffer cb,unsigned
     if(vk.vkCreateImage(V.dev,&ci,NULL,&image)) { free(raw); return; }
     VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev,image,&mr);
     uint32_t mt=vka_mem_type(mr.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0);
-    const uint64_t cap=mode39 ? (16u<<20) : scale==2 ? (8u<<20) : (4u<<20);
-    if(mt==UINT32_MAX || g_v95_bytes>cap || mr.size>cap-g_v95_bytes ||
+    const uint64_t cap=small ? (8u<<20) : mode39 ? (16u<<20) : scale==2 ? (8u<<20) : (4u<<20);
+    if(mt==UINT32_MAX || *used>cap || mr.size>cap-*used ||
        (g_img_lim && (g_img_bytes+vka_imem_zbytes()>=g_img_lim || mr.size>g_img_lim-g_img_bytes-vka_imem_zbytes())) ||
        vka_imem_bind(image,mt,&mr,&g_v95[idx].mem)) {
         vk.vkDestroyImage(V.dev,image,NULL); free(raw); return;
@@ -3038,16 +3049,16 @@ static void v95_atlas_try(vka_img *im,const tex_t *t,VkCommandBuffer cb,unsigned
         .components={VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_R},
         .subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
     VkImageView view=VK_NULL_HANDLE;
-    if(vk.vkCreateImageView(V.dev,&vi,NULL,&view)) goto fail;
+    if(!small && vk.vkCreateImageView(V.dev,&vi,NULL,&view)) goto fail;
     vka_span span;
     if(scale==4) {
         uint8_t *work=malloc(PIX*6u);
         if(!work) goto fail;
         if(!vka_scratch(pixels,16,&span)) { free(work); goto fail; }
-        v100_bc4_atlas(raw,work,width,1024);
-        ui39_mask4x(work,work+PIX,(uint8_t *)span.ptr,width,1024,mode39==2);
+        if(bc4) v100_bc4_atlas(raw,work,width,im->h);
+        ui39_mask4x(bc4 ? work : raw,work+PIX,(uint8_t *)span.ptr,width,im->h,mode39==2);
         free(work);
-        VLOG("FG-V39 UI: reconstructed %ux1024 -> %ux%u, detail=%d",width,aw,ah,mode39==2);
+        if(!small) VLOG("FG-V39 UI: reconstructed %ux1024 -> %ux%u, detail=%d",width,aw,ah,mode39==2);
     } else if(scale==2) {
         uint8_t *work=malloc(PIX*3u);
         if(!work) goto fail;
@@ -3070,9 +3081,9 @@ static void v95_atlas_try(vka_img *im,const tex_t *t,VkCommandBuffer cb,unsigned
     vk.vkCmdCopyBufferToImage(cb,span.buf,image,VK_IMAGE_LAYOUT_GENERAL,1,&cp);
     vka_barrier(cb);
     g_v95[idx].image=image; g_v95[idx].view=view; g_v95[idx].hash=hash; g_v95[idx].source=raw; g_v95[idx].scale=scale; g_v95[idx].width=width;
-    g_v95_bytes+=mr.size; g_img_bytes+=mr.size; vka_mem_grew(mr.size);
+    g_v95[idx].original=im->f.vk; *used+=mr.size; g_img_bytes+=mr.size; vka_mem_grew(mr.size);
     im->v95_atlas=(uint8_t)(idx+1); atomic_fetch_add_explicit(&g_tgen,1,memory_order_release);
-    VLOG("V100 BC4 R8: decoded serial %llu hash %016llx %ux1024 -> %ux%u (%llu bytes allocated)",
+    if(!small) VLOG("V100 BC4 R8: decoded serial %llu hash %016llx %ux1024 -> %ux%u (%llu bytes allocated)",
          (unsigned long long)im->serial,(unsigned long long)hash,width,aw,ah,(unsigned long long)mr.size);
     return;
 fail:
@@ -3080,6 +3091,10 @@ fail:
     vk.vkDestroyImage(V.dev,image,NULL); vka_imem_free(&g_v95[idx].mem); free(raw);
 }
 static void v95_atlas_match(vka_img *im,const tex_t *t,VkCommandBuffer cb) {
+    if(ui40_size(t->d.format,im->w,im->h) && VKA_ENV("DM_VK_BOTW_UI_V40",0)==1) {
+        v95_atlas_try(im,t,cb,4,2);
+        return;
+    }
     if((im->w!=512 && im->w!=256) || im->h!=1024 || im->f.vk!=VK_FORMAT_BC4_UNORM_BLOCK) return;
     unsigned base=VKA_ENV("DM_VK_UI_ATLAS_2X_V96",0)?2:1;
     int mode=base==2 ? VKA_ENV("DM_VK_BOTW_UI_V39",0) : 0;
@@ -5214,6 +5229,45 @@ void vka_tex_id_desc(int id, char *b, size_t n) {
              im ? "made" : m ? "refused" : "not made", im ? im->w : 0, im ? im->h : 0, im ? im->depth : 0, im ? im->layers : 0, im ? im->usage : 0);
 }
 // DM_VK_TEX_PEEK (vka_draw.c): a texture ID and what it stands for, with the guest storage and the image, to tell which textures share an image
+// Match the actual resolved view, including component mapping. Never publish
+// the substitute into general texture or sampler lookup caches.
+VkImageView vka_ui40_select(int id,VkImageView original) {
+    if(VKA_ENV("DM_VK_BOTW_UI_V40",0)!=1 || VKA_ENV("DM_VK_POOL_SLOT_BIND",0)) return original;
+    pthread_mutex_lock(&g_tmu);
+    const treg_ent *e=treg_lookup(id);
+    smap_ent *sm=e && e->t.serial ? map_get(e->t.serial) : NULL;
+    vka_img *im=sm ? sm->im : NULL;
+    if(im && im->v95_atlas>V95_SLOTS && im->v95_atlas<=V95_SLOTS+UI40_SLOTS &&
+       !e->img && !im->gpu_owned && !im->cpu_dirty && !im->rsc && !im->track && !im->vtrack &&
+       !im->par && !im->nkids && !im->is_video && im->mode==ST_FILL && !in_fb(im)) {
+        unsigned i=im->v95_atlas-1, k=i-V95_SLOTS;
+        view_ent *v=im->views;
+        while(v && v->v!=original) v=v->next;
+        if(v && v->t==VK_IMAGE_VIEW_TYPE_2D && v->f==g_v95[i].original &&
+           v->asp==VK_IMAGE_ASPECT_COLOR_BIT && !v->l0 && !v->a0 && v->nl==1 && v->na==1) {
+            for(unsigned j=0;j<2;j++) {
+                if(!g_ui40[k].view[j]) {
+                    VkImageViewCreateInfo vi={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                        .image=g_v95[i].image,.viewType=v->t,.format=VK_FORMAT_R8_UNORM,
+                        .components=v->swz,.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+                    VkImageView out=VK_NULL_HANDLE;
+                    if(vk.vkCreateImageView(V.dev,&vi,NULL,&out)) break;
+                    g_ui40[k].map[j]=v->swz;
+                    g_ui40[k].view[j]=out;
+                    VLOG("FG-V40 UI: selected %ux%u -> %ux%u format %u slot %u",
+                         im->w,im->h,4u*im->w,4u*im->h,(unsigned)v->f,k);
+                }
+                if(!memcmp(&g_ui40[k].map[j],&v->swz,sizeof v->swz)) {
+                    original=g_ui40[k].view[j];
+                    break;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_tmu);
+    return original;
+}
+
 void vka_tex_id_peek(int id, char *b, size_t n) {
     pthread_mutex_lock(&g_tmu);
     const treg_ent *te = treg_lookup(id);   // PEANUTS(upstream-candidate)

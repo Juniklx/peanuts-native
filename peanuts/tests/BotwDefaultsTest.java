@@ -44,7 +44,9 @@ public final class BotwDefaultsTest {
         check("7".equals(m.get("DM_VK_BOTW_GROUND_V37")));
         check("1".equals(m.get("DM_VK_BOTW_RAIN_V38")));
         check("2".equals(m.get("DM_VK_BOTW_UI_V39")));
+        check("1".equals(m.get("DM_VK_BOTW_UI_V40")));
         env.add("DM_VK_BOTW_UI_V39=0");check("0".equals(map(env).get("DM_VK_BOTW_UI_V39")));
+        env.add("DM_VK_BOTW_UI_V40=0");check("0".equals(map(env).get("DM_VK_BOTW_UI_V40")));
         env.add("DM_VK_BOTW_RAIN_V38=0");check("0".equals(map(env).get("DM_VK_BOTW_RAIN_V38")));
         env.add("DM_VK_BOTW_GROUND_V37=0");check("0".equals(map(env).get("DM_VK_BOTW_GROUND_V37")));
         env.add("DM_VK_BOTW_SHRINE_V36=0");check("0".equals(map(env).get("DM_VK_BOTW_SHRINE_V36")));

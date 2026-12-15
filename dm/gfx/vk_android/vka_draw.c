@@ -7,6 +7,7 @@
 // PEANUTS: transform feedback from the vertex stage is captured (vka_tf.c); from a geometry stage, or of an indirect draw, it is not (logged once)
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_ui40.h"
 #include "vka_draw_range.h"   // PEANUTS: bounded draw ranges
 #include "vka_ub_defer.h"     // PEANUTS: coalesced inline uniform buffer updates
 static void fbl_pass_begin(void);   // PEANUTS: feedback loops (below, beside DY)
@@ -2093,6 +2094,8 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             if (r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && (r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG) && r[i].tid > 0 && !g_rtl_pass && !tex_peek_any()
                 && vka_tex_img_samp_rec(r[i].tid, r[i].sid, g_cb, r[i].dim, g_bs_frame, g_bs_fence, &v, &s)) {
                 if (g_class_nlog < 64) class_note(sh, st, &r[i], r[i].tid, 0);
+                if(st==1 && v && !storage && r[i].what==VKA_R_TEX && r[i].tid>0 &&
+                   r[i].dim==1 && ui40_binding(sh->key,r[i].binding)) v=vka_ui40_select(r[i].tid,v);
                 *ii = (VkDescriptorImageInfo){s, v, lay};
                 if (rs26.data) rs26_input(st, sh, &r[i]);
                 w->pImageInfo = ii; if (g_prof) { g_ps[4] += cntvct() - ti_; g_ps[5]++; }
@@ -2140,6 +2143,8 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 s = sid ? vka_samp_id_rec(sid, fmt) : VK_NULL_HANDLE;   // PEANUTS: a separate sampler has no associated view (fmt remains UNDEFINED)
                 if (!s) s = vka_samp_default();
             }
+            if(st==1 && v && !storage && r[i].what==VKA_R_TEX && r[i].tid>0 &&
+               r[i].dim==1 && ui40_binding(sh->key,r[i].binding)) v=vka_ui40_select(r[i].tid,v);
             *ii = (VkDescriptorImageInfo){s, v, lay};
             if (rs26.data) rs26_input(st, sh, &r[i]);
             w->pImageInfo = ii; if (g_prof) { g_ps[4] += cntvct() - ti_; g_ps[5]++; }
