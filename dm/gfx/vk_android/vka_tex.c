@@ -2969,6 +2969,7 @@ cut:;
 static int img_own(vka_img *im, VkCommandBuffer cb);
 #include "vka_bc4_r8_v95.h"
 #include "vka_mask2x_v96.h"
+#include "vka_ui39.h"
 // Four immutable content-keyed comparison images at most. Keep them alive
 // for process lifetime, since recorded descriptors may still refer to them.
 // V100: same BC4 coverage decoder, with explicit block-aligned dimensions.
@@ -2986,7 +2987,7 @@ static uint64_t v95_content_hash(const uint8_t *p,size_t n) {
 static struct { VkImage image; VkImageView view; vka_imem mem; uint64_t hash;
     uint8_t *source; unsigned scale, width; _Atomic unsigned selected; } g_v95[V95_SLOTS];
 static uint64_t g_v95_bytes;
-static void v95_atlas_match(vka_img *im,const tex_t *t,VkCommandBuffer cb) {
+static void v95_atlas_try(vka_img *im,const tex_t *t,VkCommandBuffer cb,unsigned scale,int mode39) {
     if(!VKA_ENV("DM_VK_BC4_R8_V95",0) || !cb || !t->mem ||
        im->mode!=ST_FILL || im->track || im->gpu_owned || im->vpool || im->rs ||
        im->vtrack || im->gl_ahb || im->lvk || im->depth!=1 ||
@@ -2998,7 +2999,6 @@ static void v95_atlas_match(vka_img *im,const tex_t *t,VkCommandBuffer cb) {
        VKA_ENV("DM_VK_POOL_SLOT_BIND",0)) return;
     const unsigned width=im->w;
     const size_t PIX=(size_t)width*1024, RAW=PIX/2;
-    unsigned scale=VKA_ENV("DM_VK_UI_ATLAS_2X_V96",0)?2:1;
     unsigned aw=width*scale, ah=1024*scale;
     size_t pixels=(size_t)aw*ah;
     uint8_t *raw=malloc(RAW);
@@ -3025,7 +3025,7 @@ static void v95_atlas_match(vka_img *im,const tex_t *t,VkCommandBuffer cb) {
     if(vk.vkCreateImage(V.dev,&ci,NULL,&image)) { free(raw); return; }
     VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev,image,&mr);
     uint32_t mt=vka_mem_type(mr.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0);
-    const uint64_t cap=scale==2?8u<<20:4u<<20;
+    const uint64_t cap=mode39 ? (16u<<20) : scale==2 ? (8u<<20) : (4u<<20);
     if(mt==UINT32_MAX || g_v95_bytes>cap || mr.size>cap-g_v95_bytes ||
        (g_img_lim && (g_img_bytes+vka_imem_zbytes()>=g_img_lim || mr.size>g_img_lim-g_img_bytes-vka_imem_zbytes())) ||
        vka_imem_bind(image,mt,&mr,&g_v95[idx].mem)) {
@@ -3040,7 +3040,15 @@ static void v95_atlas_match(vka_img *im,const tex_t *t,VkCommandBuffer cb) {
     VkImageView view=VK_NULL_HANDLE;
     if(vk.vkCreateImageView(V.dev,&vi,NULL,&view)) goto fail;
     vka_span span;
-    if(scale==2) {
+    if(scale==4) {
+        uint8_t *work=malloc(PIX*6u);
+        if(!work) goto fail;
+        if(!vka_scratch(pixels,16,&span)) { free(work); goto fail; }
+        v100_bc4_atlas(raw,work,width,1024);
+        ui39_mask4x(work,work+PIX,(uint8_t *)span.ptr,width,1024,mode39==2);
+        free(work);
+        VLOG("FG-V39 UI: reconstructed %ux1024 -> %ux%u, detail=%d",width,aw,ah,mode39==2);
+    } else if(scale==2) {
         uint8_t *work=malloc(PIX*3u);
         if(!work) goto fail;
         if(!vka_scratch(pixels,16,&span)) { free(work); goto fail; }
@@ -3070,6 +3078,17 @@ static void v95_atlas_match(vka_img *im,const tex_t *t,VkCommandBuffer cb) {
 fail:
     if(view) vk.vkDestroyImageView(V.dev,view,NULL);
     vk.vkDestroyImage(V.dev,image,NULL); vka_imem_free(&g_v95[idx].mem); free(raw);
+}
+static void v95_atlas_match(vka_img *im,const tex_t *t,VkCommandBuffer cb) {
+    if((im->w!=512 && im->w!=256) || im->h!=1024 || im->f.vk!=VK_FORMAT_BC4_UNORM_BLOCK) return;
+    unsigned base=VKA_ENV("DM_VK_UI_ATLAS_2X_V96",0)?2:1;
+    int mode=base==2 ? VKA_ENV("DM_VK_BOTW_UI_V39",0) : 0;
+    if(mode!=1 && mode!=2) mode=0;
+    if(mode) {
+        v95_atlas_try(im,t,cb,4,mode);
+        if(im->v95_atlas) return;
+    }
+    v95_atlas_try(im,t,cb,base,mode);
 }
 static void upload(vka_img *im, const tex_t *t, VkCommandBuffer cb) {   // (callers hold g_tmu)
     v95_invalidate(im);
