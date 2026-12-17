@@ -87,15 +87,19 @@ upstream edit rows are needed for new changes. Leave the `PEANUTS` comments alre
 - Never change a shader-chain file (`dmsh_*.py`, `vk_android_*.py`, `dmsh_abi_vk.h`) without the full
   regenerate-and-byte-compare procedure — see "Where code goes" above.
 - Never touch this repository's git state beyond reading it (no commit/reset/stash/checkout/restore/rebase/
-  merge/push) unless explicitly asked.
+  merge/push) unless explicitly asked or covered by the fork authorization below.
 
 ## Diffs and commits
 
 - Small, single-concern, independently verifiable. A large speculative change is hard to review.
 - Commit message states the symptom, the cause, the fix, and what was checked on-device — cite the evidence (log
   line, crash address + symbol, frame-rate number, screenshot filename), don't just assert it works.
-- Commit and push only when explicitly asked. `origin` is a local bare repo; the GitHub repository is private and
-  only the owner pushes to it.
+- Standing authorization from the owner of `Juniklx/peanuts-native` applies to requested development on this fork.
+  Create or switch to a dedicated development branch, stage, commit and push the requested changes there,
+  run or retry GitHub Actions, and generate, verify and deliver signed APK updates without asking again.
+  Keep the existing app identity and permanent signer for updates. Keep all publication checks and secret protections.
+  This authorization excludes force pushes, changes to the default branch, upstream submissions, public Releases
+  and device installation unless the owner explicitly requests them. A later owner instruction takes precedence.
 - **No AI attribution:** never add a `Co-Authored-By`, `Signed-off-by`, `Assisted-by` or "Generated with" line naming
   an AI tool or vendor, and never commit as an AI identity. The commit author is the owner's identity only.
 - **No private data:** no LAN or adb addresses, home or mount paths, work-folder paths, or personal e-mails in any

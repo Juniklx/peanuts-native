@@ -697,7 +697,15 @@ static void r16_fragment_apply(const dmsh_vk_entry *e, uint32_t **words, size_t 
     if (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) return;
     size_t n=0;
     t33_report report;
-    uint32_t *patched=terrain33_patch(*words,*bytes/4,DMSH_VK_SET_DRAW,rule,&n,&report);
+    int extra=!lighting && terrain42_key(e->key) && VKA_ENV("DM_VK_BOTW_TERRAIN_V42",1)==1;
+    uint32_t *patched=terrain33_transform(*words,*bytes/4,DMSH_VK_SET_DRAW,rule,&n,&report,extra);
+    if (extra) {
+        static _Atomic unsigned terrain42_logs;
+        if (atomic_fetch_add(&terrain42_logs,1)<32)
+            VLOG("FG-V42 terrain: fs=%016llx binding=%u op=%u words=%u operands=%#x coord=%u result=%u extended=%u sites=%u skipped=%u applied=%d",
+                 (unsigned long long)e->key,rule.binding,report.op,report.len,report.mask,
+                 report.coord,report.result,report.extended,report.sites,report.skipped,patched!=NULL);
+    }
     if (patched) { free(*words); *words=patched; *bytes=n*4; }
     static _Atomic unsigned logs, light_logs, rain_logs;
     if (rain) {

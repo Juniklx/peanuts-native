@@ -41,25 +41,41 @@ static inline t33_rule rain38_rule(uint64_t key) {
     }
 }
 
-typedef struct { uint32_t ui, dims, boolean, bool4, zero, tile; } t33_types;
+typedef struct { uint32_t ui, dims, boolean, bool4, zero, one, tile; } t33_types;
 typedef struct { uint32_t elem, count, image, coord; unsigned set_ok, target, variable; } t33_id;
-typedef struct { unsigned sites, skipped, fetches; } t33_report;
+typedef struct { unsigned sites, skipped, fetches, op, len, mask, coord, result, extended; } t33_report;
 #define T33(op,...) t32_emit(b,op,(const uint32_t[]){__VA_ARGS__},sizeof((const uint32_t[]){__VA_ARGS__})/sizeof(uint32_t))
 
-static inline void t33_declare(terrain32_builder *b, t33_types *t, unsigned rank, unsigned side) {
+static inline void t33_declare(terrain32_builder *b, t33_types *t, unsigned rank, unsigned side, int extra) {
     if (!t->ui) { t->ui=b->next++; T33(21,t->ui,32,0); }
     if (!t->dims) { t->dims=b->next++; T33(23,t->dims,t->ui,rank); }
     if (!t->boolean) { t->boolean=b->next++; T33(20,t->boolean); }
     if (!t->bool4) { t->bool4=b->next++; T33(23,t->bool4,t->boolean,4); }
     t->zero=b->next++; T33(43,t->ui,t->zero,0);
+    if (extra) { t->one=b->next++; T33(43,t->ui,t->one,1); }
     t->tile=b->next++; T33(43,t->ui,t->tile,side);
     b->zero=b->next++; T33(43,b->f,b->zero,0);
     b->half=b->next++; T33(43,b->f,b->half,0x3f000000);
     b->one=b->next++; T33(43,b->f,b->one,0x3f800000);
 }
 
+// FG-V42: only the two fragment keys which skipped a sample on device.
+static inline int terrain42_key(uint64_t key) {
+    return key==UINT64_C(0xeb0afe555b86da79) || key==UINT64_C(0x3b3a0fd3c9dc4abb);
+}
+
+// Valid SPIR-V library inputs. Bias, Grad and MinLod can be ignored for the
+// centre taps only when the view exposes exactly one mip. Preserve ConstOffset.
+static inline int terrain42_operands(unsigned op,unsigned len,unsigned mask) {
+    if (len<6 || len>10 || (mask & ~143u)) return 0;
+    unsigned mode=mask&7u;
+    if (op==87 ? mode>1 : op!=88 || (mode!=2 && mode!=4)) return 0;
+    if (mode==2 && (mask&128u)) return 0;
+    return len==6u+(mode==4 ? 2u : !!mode)+!!(mask&8u)+!!(mask&128u);
+}
+
 static inline void t33_sample(terrain32_builder *b, const t33_types *t, unsigned group,
-                              const uint32_t *p, uint32_t image_type, uint32_t ct) {
+                              const uint32_t *p, uint32_t image_type, uint32_t ct, int extended) {
     // Query level zero of the actual Vulkan view. fb_view_levels rebases
     // a pinned mip to level zero when building the next level in the array.
     uint32_t img=b->next++, dims=b->next++, x=b->next++, y=b->next++;
@@ -70,18 +86,24 @@ static inline void t33_sample(terrain32_builder *b, const t33_types *t, unsigned
     uint32_t square=t32_binary(b,170,t->boolean,x,y);
     uint32_t match=t32_binary(b,group==1 ? 170 : 174,t->boolean,x,t->tile);
     uint32_t ok=t32_binary(b,167,t->boolean,square,match);
+    if (extended) {
+        uint32_t levels=b->next++;
+        T33(106,t->ui,levels,img); // OpImageQueryLevels
+        uint32_t single=t32_binary(b,170,t->boolean,levels,t->one);
+        ok=t32_binary(b,167,t->boolean,ok,single);
+    }
     uint32_t pred=b->next++, size=b->next++;
     T33(80,t->bool4,pred,ok,ok,ok,ok);
     T33(112,b->f,size,x); // OpConvertUToF
     // Retain the original sample for the smaller colour/normal textures.
     // No divergent control flow around derivative-based instructions.
-    uint32_t orig[8], len=p[0]>>16;
+    uint32_t orig[10], len=p[0]>>16;
     memcpy(orig,p,len*sizeof *p);
     orig[2]=b->next++;
     t32_emit(b,p[0]&65535,orig+1,len-1);
     uint32_t taps[]={0,p[1],b->next++,p[3],p[4],2,b->zero,0};
-    if ((p[0]&65535)==87 ? len==7 : len==8) {
-        taps[5]=10; taps[7]=p[len-1]; // keep ConstOffset
+    if (len>=6 && (p[5]&8u)) {
+        taps[5]=10; taps[7]=p[len-1-!!(p[5]&128u)]; // keep ConstOffset
     }
     t32_bilerp(b,taps,ct,size,b->zero);
     T33(169,p[1],p[2],pred,taps[2],orig[2]); // OpSelect
@@ -89,8 +111,8 @@ static inline void t33_sample(terrain32_builder *b, const t33_types *t, unsigned
 
 // Only for valid library modules. Reject unknown forms, including separate
 // sampler/image objects, unsupported image operands and non-float results.
-static inline uint32_t *terrain33_patch(const uint32_t *src, size_t n, unsigned set, t33_rule rule,
-                                        size_t *written, t33_report *stats) {
+static inline uint32_t *terrain33_transform(const uint32_t *src, size_t n, unsigned set, t33_rule rule,
+                                        size_t *written, t33_report *stats, int extra) {
     *written=0; *stats=(t33_report){0};
     if (!rule.group || !rule.side || !src || n<6 || n>(1u<<22) || src[0]!=0x07230203 ||
         !src[3] || src[3]>(1u<<20)) return NULL;
@@ -130,7 +152,8 @@ static inline uint32_t *terrain33_patch(const uint32_t *src, size_t n, unsigned 
             id[p[3]].variable && id[p[3]].target && id[p[3]].set_ok) id[p[2]].image=id[p[1]].image;
         if (len>=3 && p[1]<bound && p[2]<bound && b->f && id[p[1]].elem==b->f &&
             (op==44 || op==46 || op==55 || op==57 || op==61 || (op>=77 && op<=84) ||
-             (op>=109 && op<=148) || op==169 || op==245 || op==12)) id[p[2]].coord=p[1];
+             (op>=109 && op<=148) || op==169 || op==245 || op==12 ||
+             (extra && (op==1 || op==51 || op==52 || (op>=207 && op<=215))))) id[p[2]].coord=p[1];
         if (op==95) stats->fetches++;
         if ((op==87 || op==88) && len>=5 && p[3]<bound && id[p[3]].image && ++sites>128) goto fail;
         i+=len;
@@ -148,14 +171,20 @@ static inline uint32_t *terrain33_patch(const uint32_t *src, size_t n, unsigned 
             b->glsl=b->next++;
             T33(11,b->glsl,0x4c534c47u,0x6474732eu,0x3035342eu,0);
         }
-        if (i==fn) t33_declare(b,&t,rank,rule.side);
+        if (i==fn) t33_declare(b,&t,rank,rule.side,extra);
         if ((op==87 || op==88) && len>=5 && p[3]<bound && id[p[3]].image) {
             uint32_t ct=p[4]<bound ? id[p[4]].coord : 0;
             int supported=op==87 ? len==5 || (len==7 && p[5]==8)
                                  : (len==7 && p[5]==2) || (len==8 && p[5]==10);
-            if (i>fn && supported && ct && ct<bound && id[ct].count>=rank &&
+            unsigned mask=len>5 ? p[5] : 0;
+            int extended=extra && !supported && terrain42_operands(op,len,mask);
+            stats->op=op; stats->len=len; stats->mask=mask;
+            stats->coord=ct && ct<bound ? id[ct].count : 0;
+            stats->result=p[1]<bound ? id[p[1]].count : 0;
+            if (i>fn && (supported || extended) && ct && ct<bound && id[ct].count>=rank &&
                 p[1]<bound && id[p[1]].count==4 && id[p[1]].elem==b->f) {
-                t33_sample(b,&t,rule.group,p,id[p[3]].image,ct);
+                t33_sample(b,&t,rule.group,p,id[p[3]].image,ct,extended);
+                stats->extended+=extended;
                 stats->sites++; i+=len; continue;
             }
             stats->skipped++;
@@ -167,5 +196,9 @@ static inline uint32_t *terrain33_patch(const uint32_t *src, size_t n, unsigned 
     b->out[3]=b->next; *written=b->count; free(id); return b->out;
 fail:
     free(id); free(b->out); return NULL;
+}
+static inline uint32_t *terrain33_patch(const uint32_t *src,size_t n,unsigned set,t33_rule rule,
+                                       size_t *written,t33_report *stats) {
+    return terrain33_transform(src,n,set,rule,written,stats,0);
 }
 #undef T33

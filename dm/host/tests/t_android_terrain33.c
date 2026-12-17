@@ -21,7 +21,59 @@ static const uint32_t src[]={
 static void save(const char *name,const uint32_t *p,size_t n) {
     FILE *f=fopen(name,"wb"); assert(f); assert(fwrite(p,4,n,f)==n); assert(!fclose(f));
 }
+static void check42(const char *path,int array) {
+    uint32_t input[256]; size_t n=0,len=0;
+    t33_report st;
+    uint64_t key=array ? UINT64_C(0x3b3a0fd3c9dc4abb) : UINT64_C(0xeb0afe555b86da79);
+    assert(terrain42_key(key));
+    t33_rule rule=terrain33_rule(key);
+    memcpy(input,src,20); n=5;
+    for(size_t i=5;i<sizeof src/4;i+=src[i]>>16) {
+        unsigned op=src[i]&65535, count=src[i]>>16;
+        if(op==54 && array) {
+            uint32_t gradient[]={OP(4,23),22,3,2,OP(5,44),22,23,12,12};
+            memcpy(input+n,gradient,sizeof gradient); n+=sizeof gradient/4;
+        }
+        if(array && op==87) {
+            uint32_t grad[]={OP(8,88),5,19,18,17,4,23,23};
+            memcpy(input+n,grad,sizeof grad); n+=sizeof grad/4;
+        } else if(!array && op==88) {
+            uint32_t bias[]={OP(7,87),5,21,20,17,1,12};
+            memcpy(input+n,bias,sizeof bias); n+=sizeof bias/4;
+        } else {
+            memcpy(input+n,src+i,count*4);
+            if(op==25 && !array) input[n+5]=0;
+            n+=count;
+        }
+    }
+    assert(!terrain33_patch(input,n,0,rule,&len,&st) && st.skipped==1);
+    assert(!terrain33_transform(input,n,1,rule,&len,&st,1));
+    uint32_t *out=terrain33_transform(input,n,0,rule,&len,&st,1);
+    assert(out && st.sites==1 && st.extended==1 && !st.skipped);
+    unsigned levels=0,taps=0,selects=0,original=0;
+    for(size_t i=5;i<len;i+=out[i]>>16) {
+        unsigned op=out[i]&65535;
+        assert(out[i]>>16);
+        if(op==106) levels++;
+        if(op==169) selects++;
+        if((op==87 || op==88) && out[i+3]==(array?18u:20u)) {
+            if(out[i+5]==2) taps++;
+            if(out[i+5]==(array?4u:1u)) original++;
+        }
+    }
+    assert(levels==1 && taps==4 && selects==1 && original==1);
+    if(path) save(path,out,len);
+    free(out);
+}
 int main(int argc,char **argv) {
+    assert(!terrain42_key(UINT64_C(0xef9e314de2941c4d)));
+    assert(!terrain42_key(UINT64_C(0x9a08f70c2775ebe7)));
+    assert(terrain42_operands(87,6,0) && terrain42_operands(88,10,140));
+    assert(!terrain42_operands(87,6,1) && !terrain42_operands(88,7,4));
+    assert(!terrain42_operands(87,7,16) && !terrain42_operands(88,8,6));
+    check42(argc==15?argv[13]:NULL,0);
+    check42(argc==15?argv[14]:NULL,1);
+    puts("FG-V42: two terrain keys, Bias, Grad, original samples and mip guards passed");
     t33_report st;
     assert(!terrain33_rule(UINT64_C(0x13540660ad78e484)).group);
     assert(!terrain33_rule(UINT64_C(0xab575ca5417ee19d)).group);
@@ -54,7 +106,7 @@ int main(int argc,char **argv) {
             i+=count;
         }
         assert(cap==1 && queries==1 && taps==5 && sel==1 && keep==1);
-        if (argc==5 || argc==9 || argc==13) save(argv[1+j],p,len);
+        if (argc==5 || argc==9 || argc>=13) save(argv[1+j],p,len);
         free(p);
     }
     const uint64_t light[]={UINT64_C(0xaafe364101139e6e),UINT64_C(0x2cf39271f4d646f8),
@@ -92,7 +144,7 @@ int main(int argc,char **argv) {
             if (op==169 && p[i+2]==(first ? 19u:21u)) select++;
         }
         assert(side==1 && eq==2 && taps==5 && other==1 && select==1);
-        if (argc==13 || (argc==9 && j<4)) save(argv[5+j],p,len);
+        if (argc>=13 || (argc==9 && j<4)) save(argv[5+j],p,len);
         free(p);
     }
     puts("FG-V38: four rain variants and binding isolation passed");
