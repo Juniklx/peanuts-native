@@ -3076,7 +3076,15 @@ static uint64_t v95_content_hash(const uint8_t *p,size_t n) {
 }
 #define V95_SLOTS 4
 // Separate slot and byte budgets. Immutable images stay valid for recorded draws.
-#define UI40_SLOTS 96
+#include "vka_ui43.h"
+#define UI40_SLOTS (UI43_MASK_SLOTS+UI43_COLOR_SLOTS)
+static uint64_t g_ui43_color_bytes;
+static void ui43_miss(int color,int budget) {
+    static unsigned missed[2][2];
+    unsigned count=++missed[color][budget];
+    if(!(count&(count-1))) VLOG("FG-V43 UI: %s %s fallback uploads=%u",
+        color?"color":"mask",budget?"budget":"slots",count);
+}
 _Static_assert(V95_SLOTS+UI40_SLOTS<=UINT8_MAX,"UI slot overflow");
 static uint64_t g_ui40_bytes;
 static struct { VkImageView view[2]; VkComponentMapping map[2]; } g_ui40[UI40_SLOTS];
@@ -3086,25 +3094,28 @@ static uint64_t g_v95_bytes;
 static void v95_atlas_try(vka_img *im,const tex_t *t,VkCommandBuffer cb,unsigned scale,int mode39) {
     const int small=im->h!=1024;
     const int bc4=t->d.format==0x49;
+    const int color=ui43_color(t->d.format,im->w,im->h);
+    const int bigger=small && (VKA_ENV("DM_VK_BOTW_UI_V43",0)&1);
     if((!small && !VKA_ENV("DM_VK_BC4_R8_V95",0)) || !cb || !t->mem ||
        im->mode!=ST_FILL || im->track || im->gpu_owned || im->vpool || im->rs ||
        im->vtrack || im->gl_ahb || im->lvk || im->depth!=1 ||
        im->rsc || im->par || im->nkids || im->base || im->is_video ||
        (!small && (im->w!=512 && !(im->w==256 && VKA_ENV("DM_VK_UI_ATLAS_SECONDARY_V100",0)))) ||
        im->levels!=1 || im->layers!=1 || im->samples!=1 ||
-       (!small && !bc4) || im->f.vk!=(bc4 ? VK_FORMAT_BC4_UNORM_BLOCK : VK_FORMAT_R8_UNORM) ||
+       (!small && !bc4) || im->f.vk!=(color ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK : bc4 ? VK_FORMAT_BC4_UNORM_BLOCK : VK_FORMAT_R8_UNORM) ||
        (small && (t->d.width!=im->w || t->d.height!=im->h || t->d.levels!=1 || t->d.depth!=1)) ||
        t->d.target!=NVN_TEXTURE_TARGET_2D || t->d.flags!=0x4 ||
        VKA_ENV("DM_VK_POOL_SLOT_BIND",0)) return;
     const unsigned width=im->w;
-    const size_t PIX=(size_t)width*im->h, RAW=bc4 ? PIX/2 : PIX;
-    unsigned begin=small ? V95_SLOTS : 0, end=small ? V95_SLOTS+UI40_SLOTS : V95_SLOTS;
-    uint64_t *used=small ? &g_ui40_bytes : &g_v95_bytes;
+    const size_t PIX=(size_t)width*im->h, RAW=color ? ui43_pitch(width)*((im->h+3)/4) : bc4 ? PIX/2 : PIX;
+    unsigned begin=color ? V95_SLOTS+UI43_MASK_SLOTS : small ? V95_SLOTS : 0;
+    unsigned end=begin+(color ? UI43_COLOR_SLOTS : small ? (bigger ? UI43_MASK_SLOTS : 96u) : V95_SLOTS);
+    uint64_t *used=color ? &g_ui43_color_bytes : small ? &g_ui40_bytes : &g_v95_bytes;
     unsigned aw=width*scale, ah=im->h*scale;
     size_t pixels=(size_t)aw*ah;
     uint8_t *raw=malloc(RAW);
     if(!raw) return;
-    if(nvn_deswizzle(&t->d,0,0,t->mem,raw,bc4 ? width*2 : width)) { free(raw); return; }
+    if(nvn_deswizzle(&t->d,0,0,t->mem,raw,color ? ui43_pitch(width) : bc4 ? width*2 : width)) { free(raw); return; }
     uint64_t hash=v95_content_hash(raw,RAW);
     unsigned idx=end;
     for(unsigned i=begin;i<end;i++) {
@@ -3114,8 +3125,8 @@ static void v95_atlas_try(vka_img *im,const tex_t *t,VkCommandBuffer cb,unsigned
         }
         if(!g_v95[i].image && idx==end) idx=i;
     }
-    if(idx==end) { free(raw); return; }
-    VkFormat fmt=VK_FORMAT_R8_UNORM;
+    if(idx==end) { if(small) ui43_miss(color,0); free(raw); return; }
+    VkFormat fmt=color ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8_UNORM;
     VkFormatFeatureFlags ff=feats(fmt);
     if(!(ff&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) || !(ff&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) { free(raw); return; }
     VkImageCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,.imageType=VK_IMAGE_TYPE_2D,
@@ -3126,10 +3137,11 @@ static void v95_atlas_try(vka_img *im,const tex_t *t,VkCommandBuffer cb,unsigned
     if(vk.vkCreateImage(V.dev,&ci,NULL,&image)) { free(raw); return; }
     VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev,image,&mr);
     uint32_t mt=vka_mem_type(mr.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0);
-    const uint64_t cap=small ? (8u<<20) : mode39 ? (16u<<20) : scale==2 ? (8u<<20) : (4u<<20);
+    const uint64_t cap=small ? ((color || bigger ? 16u : 8u)<<20) : mode39 ? (16u<<20) : scale==2 ? (8u<<20) : (4u<<20);
     if(mt==UINT32_MAX || *used>cap || mr.size>cap-*used ||
        (g_img_lim && (g_img_bytes+vka_imem_zbytes()>=g_img_lim || mr.size>g_img_lim-g_img_bytes-vka_imem_zbytes())) ||
        vka_imem_bind(image,mt,&mr,&g_v95[idx].mem)) {
+        if(small && (*used>cap || mr.size>cap-*used)) ui43_miss(color,1);
         vk.vkDestroyImage(V.dev,image,NULL); free(raw); return;
     }
     // The observed BOTW binding is a 2D array (one layer) with RGB=ONE,
@@ -3141,7 +3153,13 @@ static void v95_atlas_try(vka_img *im,const tex_t *t,VkCommandBuffer cb,unsigned
     VkImageView view=VK_NULL_HANDLE;
     if(!small && vk.vkCreateImageView(V.dev,&vi,NULL,&view)) goto fail;
     vka_span span;
-    if(scale==4) {
+    if(color) {
+        uint8_t *work=malloc(PIX*10u);
+        if(!work) goto fail;
+        if(!vka_scratch(pixels*4u,16,&span)) { free(work); goto fail; }
+        ui43_scale(raw,work,(uint8_t *)span.ptr,width);
+        free(work);
+    } else if(scale==4) {
         uint8_t *work=malloc(PIX*6u);
         if(!work) goto fail;
         if(!vka_scratch(pixels,16,&span)) { free(work); goto fail; }
@@ -3181,6 +3199,11 @@ fail:
     vk.vkDestroyImage(V.dev,image,NULL); vka_imem_free(&g_v95[idx].mem); free(raw);
 }
 static void v95_atlas_match(vka_img *im,const tex_t *t,VkCommandBuffer cb) {
+    if(ui43_color(t->d.format,im->w,im->h) && (VKA_ENV("DM_VK_BOTW_UI_V43",0)&2) &&
+       VKA_ENV("DM_VK_BOTW_UI_V40",0)==1) {
+        v95_atlas_try(im,t,cb,2,0);
+        return;
+    }
     if(ui40_size(t->d.format,im->w,im->h) && VKA_ENV("DM_VK_BOTW_UI_V40",0)==1) {
         v95_atlas_try(im,t,cb,4,2);
         return;
@@ -5345,7 +5368,7 @@ void vka_tex_id_desc(int id, char *b, size_t n) {
 // DM_VK_TEX_PEEK (vka_draw.c): a texture ID and what it stands for, with the guest storage and the image, to tell which textures share an image
 // Match the actual resolved view, including component mapping. Never publish
 // the substitute into general texture or sampler lookup caches.
-VkImageView vka_ui40_select(int id,VkImageView original) {
+VkImageView vka_ui40_select(int id,VkImageView original,uint64_t key,unsigned binding) {
     if(VKA_ENV("DM_VK_BOTW_UI_V40",0)!=1 || VKA_ENV("DM_VK_POOL_SLOT_BIND",0)) return original;
     pthread_mutex_lock(&g_tmu);
     const treg_ent *e=treg_lookup(id);
@@ -5357,18 +5380,22 @@ VkImageView vka_ui40_select(int id,VkImageView original) {
         unsigned i=im->v95_atlas-1, k=i-V95_SLOTS;
         view_ent *v=im->views;
         while(v && v->v!=original) v=v->next;
-        if(v && v->t==VK_IMAGE_VIEW_TYPE_2D && v->f==g_v95[i].original &&
+        int color=k>=UI43_MASK_SLOTS;
+        VkFormat source=color ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : g_v95[i].original;
+        if(v && v->t==VK_IMAGE_VIEW_TYPE_2D && v->f==source && (!color || ui43_binding(key,binding)) &&
            v->asp==VK_IMAGE_ASPECT_COLOR_BIT && !v->l0 && !v->a0 && v->nl==1 && v->na==1) {
             for(unsigned j=0;j<2;j++) {
                 if(!g_ui40[k].view[j]) {
                     VkImageViewCreateInfo vi={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                        .image=g_v95[i].image,.viewType=v->t,.format=VK_FORMAT_R8_UNORM,
+                        .image=g_v95[i].image,.viewType=v->t,.format=color ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8_UNORM,
                         .components=v->swz,.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
                     VkImageView out=VK_NULL_HANDLE;
                     if(vk.vkCreateImageView(V.dev,&vi,NULL,&out)) break;
                     g_ui40[k].map[j]=v->swz;
                     g_ui40[k].view[j]=out;
-                    VLOG("FG-V40 UI: selected %ux%u -> %ux%u format %u slot %u",
+                    if(color) VLOG("FG-V43 UI: color selected %ux%u -> %ux%u slot %u",
+                         im->w,im->h,2u*im->w,2u*im->h,k-UI43_MASK_SLOTS);
+                    else VLOG("FG-V40 UI: selected %ux%u -> %ux%u format %u slot %u",
                          im->w,im->h,4u*im->w,4u*im->h,(unsigned)v->f,k);
                 }
                 if(!memcmp(&g_ui40[k].map[j],&v->swz,sizeof v->swz)) {

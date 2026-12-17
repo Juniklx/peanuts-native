@@ -2137,7 +2137,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 && vka_tex_img_samp_rec(r[i].tid, r[i].sid, g_cb, r[i].dim, g_bs_frame, g_bs_fence, &v, &s)) {
                 if (g_class_nlog < 64) class_note(sh, st, &r[i], r[i].tid, 0);
                 if(st==1 && v && !storage && r[i].what==VKA_R_TEX && r[i].tid>0 &&
-                   r[i].dim==1 && ui40_binding(sh->key,r[i].binding)) v=vka_ui40_select(r[i].tid,v);
+                   r[i].dim==1 && ui40_binding(sh->key,r[i].binding)) v=vka_ui40_select(r[i].tid,v,sh->key,r[i].binding);
                 *ii = (VkDescriptorImageInfo){s, v, lay};
                 if (rs26.data) rs26_input(st, sh, &r[i]);
                 w->pImageInfo = ii; if (g_prof) { g_ps[4] += cntvct() - ti_; g_ps[5]++; }
@@ -2186,7 +2186,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 if (!s) s = vka_samp_default();
             }
             if(st==1 && v && !storage && r[i].what==VKA_R_TEX && r[i].tid>0 &&
-               r[i].dim==1 && ui40_binding(sh->key,r[i].binding)) v=vka_ui40_select(r[i].tid,v);
+               r[i].dim==1 && ui40_binding(sh->key,r[i].binding)) v=vka_ui40_select(r[i].tid,v,sh->key,r[i].binding);
             *ii = (VkDescriptorImageInfo){s, v, lay};
             if (rs26.data) rs26_input(st, sh, &r[i]);
             w->pImageInfo = ii; if (g_prof) { g_ps[4] += cntvct() - ti_; g_ps[5]++; }
