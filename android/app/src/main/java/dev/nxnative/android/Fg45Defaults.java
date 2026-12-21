@@ -18,6 +18,9 @@ final class Fg45Defaults {
 
     static void add(String id, boolean enabled, List<String> env) {
         if (!enabled || !eligible(id)) return;
+        if ("010073401175E000".equalsIgnoreCase(id) &&
+                env.stream().noneMatch(s -> s.startsWith("DM_VK_CRASH_RECOVER_V46=")))
+            env.add("DM_VK_CRASH_RECOVER_V46=1");
         defaults: for (String line : DEFAULTS) {
             String key = line.substring(0, line.indexOf('=') + 1);
             for (String set : env) if (set.startsWith(key)) continue defaults;

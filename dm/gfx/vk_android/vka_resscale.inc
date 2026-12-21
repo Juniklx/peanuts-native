@@ -43,6 +43,14 @@ static int rs_blit_ok(VkFormat f) { VkFormatFeatureFlags ff = feats(f); return (
 // The device's start (vka_dev.c vka_init_once, once V.pd is there): the factor, and which depth formats can be blitted, said in every run so the first log of a device
 #include "vka_botw_half_v27.h"
 static int g_botw_half_v27;
+#include "vka_crash46.h"
+static crash46_state g_retry46;
+static int g_crash46;
+static int rs46_window(const vka_img *im) {
+    return g_crash46 && im->d.target == NVN_TEXTURE_TARGET_2D && im->layers == 1 &&
+           im->levels == 1 && im->samples == 1 &&
+           crash46_window(im->d.width, im->d.height, im->f.vk, im->d.flags);
+}
 #include "vka_recover31.h"
 static int g_botw_recover31;
 static vk31_state g_retry31; // g_tmu
@@ -75,6 +83,9 @@ void vka_rs_init(void) {
     VLOG("res scale: depth and stencil formats of this device: %s (a scaled depth target keeps its content across a change of scale only with a blit)", b);
     const char *e = getenv("DM_RES_SCALE"); uint32_t q = vkrs_parse(e);
     if (e && *e && q == VKRS_ONE && strtod(e, NULL) != 1.0) VRED("res scale: DM_RES_SCALE=%s is not one of 0.5, 0.75, 1, 1.25, 1.5, 2: off", e);
+    const char *recover46 = getenv("DM_VK_CRASH_RECOVER_V46");
+    g_crash46 = q > VKRS_ONE && recover46 && atoi(recover46) == 1;
+    if (g_crash46) VLOG("FG-V46 Crash: window recovery armed q=%u", q);
     g_botw_recover31 = vk31_enabled(getenv("DM_VK_BOTW_RECOVER_V31"),getenv("DM_BOTW_FIXED_V30"),getenv("DM_RENDER_SCALE"),q);
     if (g_botw_recover31) VLOG("FG-V31 recovery: armed q=%u",q);
     g_botw_half_v27 = vk27_enabled(getenv("DM_VK_BOTW_HALF_V27"), q);
@@ -99,6 +110,7 @@ static int rs_can_locked(vka_img *im) {
     else if (vkrs_deny_find(&g_rs_deny, (uint32_t)d->width, (uint32_t)d->height, (uint32_t)im->f.vk, (uint32_t)d->flags) >= 0) no = 1;
     if (!no && (im->usage & VK_IMAGE_USAGE_STORAGE_BIT)) no = 1;   // (remade with storage use since: a shader writes it in the texture's pixels; every swap keeps the use, so it is not asked again either)
     if (no) { im->rs_no = 1; return 0; }   // (none of these changes for an image; a shape denied later is found at the next question)
+    if (rs46_window(im) && crash46_wait(&g_retry46, im->serial, vka_frame())) return 0;
     if (g_botw_recover31 && g_retry31.mask && vk31_blocked(&g_retry31,vka_frame(),rs31_shape(im))) return 0;
     return 1;
 }
@@ -110,7 +122,7 @@ static void rs_event(const vka_img *im, int up, int why, uint32_t ow, uint32_t o
                  im->d.format, im->f.vk, im->d.flags, ow, oh, im->w, im->h, im->bytes / 1048576.0, content, (unsigned long long)vka_frame());
     else VLOG("res scale: down (%s): texture serial %llu %ux%u NVN format %#x (VkFormat %d) flags %#x: %s%s; image %ux%u -> %ux%u, %s; %s (frame %llu)", g_rs_short[why],
               (unsigned long long)im->serial, im->d.width, im->d.height, im->d.format, im->f.vk, im->d.flags, g_rs_why[why], key, ow, oh, im->w, im->h, content,
-              temporary ? "temporary BOTW fallback" : "its shape stays at 1x from now on", (unsigned long long)vka_frame());
+              temporary == 2 ? "temporary Crash window fallback" : temporary ? "temporary BOTW fallback" : "its shape stays at 1x from now on", (unsigned long long)vka_frame());
 }
 // The image made again at the other scale (up: scaled; else 1x, why = RS_WHY_*), its content kept, swapped in place. self: the holds the caller itself has on im
 // (id_view's). Caller holds g_tmu; no render pass may be open in cb. 1 = done (or it is at that scale already), 0 = not, and not later either (up: it cannot be
@@ -174,6 +186,17 @@ static int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int s
                               why==RS_WHY_PASS_MIX,vka_rs_st.ctx_key,rs_blit_ok(im->f.vk));
         if (temporary && why == RS_WHY_FETCH_MIX)
             VLOG("FG-V31 recovery: mixed depth frame=%llu retry_after=%u frames", (unsigned long long)frame,g_retry31.delay);
+    }
+    if (rs46_window(im)) {
+        if (!up) {
+            unsigned delay = crash46_down(&g_retry46, im->serial, vka_frame(), why == RS_WHY_PASS_MIX, rs_blit_ok(im->f.vk));
+            if (delay) temporary = 2;
+            VLOG("FG-V46 Crash: window %llu down reason=%d retry_frames=%u frame=%llu",
+                 (unsigned long long)im->serial, why, delay, (unsigned long long)vka_frame());
+        } else {
+            VLOG("FG-V46 Crash: window %llu up %ux%u frame=%llu", (unsigned long long)im->serial,
+                 (unsigned)im->w, (unsigned)im->h, (unsigned long long)vka_frame());
+        }
     }
     if (!up && !temporary) { int r = vkrs_deny_add(&g_rs_deny, (uint32_t)im->d.width, (uint32_t)im->d.height, (uint32_t)im->f.vk, (uint32_t)im->d.flags, (uint8_t)why); im->rs_no = 1;
                if (r < 0 && !vka_rs_st.deny_full++) VRED("res scale: the table of shapes kept at 1x is full (%d): further shapes may change scale again and again", VKRS_DENY_MAX); }

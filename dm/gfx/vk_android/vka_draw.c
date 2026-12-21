@@ -731,6 +731,19 @@ int vka_rp_rs(const p_set_rt *rt, int has_rt) {
         im[n++] = x;
         if (x->rsc) any = 1; else if (vka_tex_rs_can(x)) could = 1; else all = 0;
     }
+    if (!all && any && VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0)) {
+        static unsigned reports;
+        if (reports < 24) {
+            unsigned report = ++reports;
+            for (int i = 0; i < n; ++i) {
+                const vka_img *x = im[i];
+                VLOG("FG-V46 mix #%u serial=%llu %ux%u fmt=%d flags=%#x layers=%u levels=%u samples=%u scaled=%d excluded=%d usage=%#x",
+                     report, (unsigned long long)x->serial, (unsigned)x->d.width, (unsigned)x->d.height,
+                     (int)x->f.vk, (unsigned)x->d.flags, (unsigned)x->layers, (unsigned)x->levels,
+                     (unsigned)x->samples, (int)x->rsc, (int)x->rs_no, (unsigned)x->usage);
+            }
+        }
+    }
     if (!n || (!any && !could)) return 0;      // nothing here is or can be scaled
     if (all && !could) return 1;               // all scaled already
     if (!all && !any) { g_rs_forced = 1; return 0; }

@@ -22,7 +22,10 @@ public final class AllGamesDefaultsTest {
                 if (!env.equals(original) || Fg45Defaults.eligible(id.toLowerCase(java.util.Locale.ROOT)))
                     throw new AssertionError("BOTW changed");
             } else {
-                if (env.size() != 9 || !env.contains("DM_VK_SHARED_FILTER_LOG=1") ||
+                boolean crash = id.equals("010073401175E000");
+                int expected = crash ? 10 : 9;
+                if (env.contains("DM_VK_CRASH_RECOVER_V46=1") != crash) throw new AssertionError(id);
+                if (env.size() != expected || !env.contains("DM_VK_SHARED_FILTER_LOG=1") ||
                         !env.contains("DM_VK_PRUNE_MS=3") || !env.contains("DM_LSFG_INPUT_COPY=1"))
                     throw new AssertionError("Missing shared defaults " + id);
                 for (String line : env)
@@ -32,7 +35,7 @@ public final class AllGamesDefaultsTest {
                 env.add("DM_VK_PRUNE_MS=0");
                 Fg45Defaults.add(id, true, env);
                 Fg45Defaults.add(id, true, env);
-                if (env.size() != 9 || env.contains("DM_VK_PRUNE_MS=3") || !env.contains("DM_VK_PRUNE_MS=0"))
+                if (env.size() != expected || env.contains("DM_VK_PRUNE_MS=3") || !env.contains("DM_VK_PRUNE_MS=0"))
                     throw new AssertionError("Preference lost " + id);
             }
             env = original;
@@ -40,7 +43,7 @@ public final class AllGamesDefaultsTest {
             if (BotwDefaults.applies(id) != botw || env.isEmpty() == botw)
                 throw new AssertionError("Incorrect BOTW defaults for " + id);
         }
-        if (!ids.contains("01007EF00011E000") || ids.size() < 2) throw new AssertionError();
+        if (!ids.contains("01007EF00011E000") || !ids.contains("010073401175E000") || ids.size() < 2) throw new AssertionError();
         System.out.println("BOTW defaults isolation passed for " + ids.size() + " profiles");
     }
 }
