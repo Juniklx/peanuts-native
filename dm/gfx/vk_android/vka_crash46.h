@@ -45,3 +45,31 @@ static inline void crash47_note(crash47_hold *h, uint64_t frame, uint64_t serial
 static inline unsigned crash47_delay(const crash47_hold *h, uint64_t frame, uint64_t serial) {
     return h->last == frame && h->serial == serial ? h->delay : 0;
 }
+
+// Track actual window scale changes, not just bindings. A brief depth pass
+// may end after only one or two buffers were reduced. Holding those for
+// 60/300 frames interleaves native and high-resolution presents.
+typedef struct {
+    uint64_t native[3], epoch;
+    unsigned count, releases;
+} crash48_group;
+static inline void crash48_changed(crash48_group *g, uint64_t id, int up) {
+    for (unsigned i = 0; i < g->count; ++i) {
+        if (g->native[i] != id) continue;
+        if (up) { --g->count; g->native[i] = g->native[g->count]; }
+        return;
+    }
+    if (!up && g->count < 3) g->native[g->count++] = id;
+}
+static inline int crash48_release(crash48_group *g, crash47_hold *h, uint64_t frame) {
+    if (!g->count || g->count >= 3 || frame >= h->until || frame < h->last + 2) return 0;
+    // Limit churn if a sparse conflict recurs every few frames.
+    if (!g->releases || frame - g->epoch >= 120) {
+        g->epoch = frame;
+        g->releases = 0;
+    }
+    if (g->releases >= 2) return 0;
+    ++g->releases;
+    h->until = frame;
+    return 1;
+}

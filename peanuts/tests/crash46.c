@@ -23,6 +23,31 @@ int main(void) {
     assert(h.delay==300);
     crash47_note(&h,h.until+120,1523);
     assert(h.delay==12);
+    crash48_group g = {0};
+    h = (crash47_hold){0};
+    for (unsigned f=29148; f<=29150; ++f) {
+        unsigned id = 1523+2*(f-29148);
+        crash47_note(&h,f,id);
+        crash48_changed(&g,id,0);
+    }
+    assert(g.count==3 && !crash48_release(&g,&h,29154));
+    crash47_note(&h,29329,1525);
+    for (unsigned id=1523; id<=1527; id+=2) crash48_changed(&g,id,1);
+    assert(!g.count);
+    crash47_note(&h,29407,1523);
+    crash48_changed(&g,1523,0);
+    crash48_changed(&g,1523,0);
+    crash47_note(&h,29408,1525);
+    crash48_changed(&g,1525,0);
+    assert(g.count==2 && h.until==29468);
+    assert(!crash48_release(&g,&h,29409));
+    assert(crash48_release(&g,&h,29410) && h.until==29410);
+    crash48_changed(&g,1523,1);
+    crash47_note(&h,29412,1525);
+    assert(crash48_release(&g,&h,29414));
+    crash47_note(&h,29416,1525);
+    assert(!crash48_release(&g,&h,29418));
+    assert(crash48_release(&g,&h,29530));
     crash46_state s = {0};
     assert(crash46_window(1280,720,37,9));
     assert(!crash46_window(1280,720,130,8));

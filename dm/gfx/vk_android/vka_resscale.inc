@@ -58,6 +58,7 @@ static unsigned rs31_shape(const vka_img *im) {
     if (im->d.target!=NVN_TEXTURE_TARGET_2D || im->layers!=1 || im->levels!=1 || im->samples!=1) return 0;
     return vk31_shape(im->d.width,im->d.height,im->f.vk,im->d.flags);
 }
+static crash48_group g_group48; // g_tmu
 static crash47_hold g_hold47; // g_tmu
 void vka_crash47_pair(const vka_img *color, const vka_img *depth) {
     if (!rs46_window(color) || depth->rsc || !depth->rs_no ||
@@ -126,8 +127,16 @@ static int rs_can_locked(vka_img *im) {
     else if (vkrs_deny_find(&g_rs_deny, (uint32_t)d->width, (uint32_t)d->height, (uint32_t)im->f.vk, (uint32_t)d->flags) >= 0) no = 1;
     if (!no && (im->usage & VK_IMAGE_USAGE_STORAGE_BIT)) no = 1;   // (remade with storage use since: a shader writes it in the texture's pixels; every swap keeps the use, so it is not asked again either)
     if (no) { im->rs_no = 1; return 0; }   // (none of these changes for an image; a shape denied later is found at the next question)
-    if (rs46_window(im) && (vka_frame() < g_hold47.until ||
-                            crash46_wait(&g_retry46, im->serial, vka_frame()))) return 0;
+    if (rs46_window(im)) {
+        uint64_t frame = vka_frame();
+        if (crash48_release(&g_group48, &g_hold47, frame)) {
+            static unsigned reports;
+            if (reports++ < 32)
+                VLOG("FG-V48 Crash: partial window recovery frame=%llu last_conflict=%llu native=%u",
+                     (unsigned long long)frame, (unsigned long long)g_hold47.last, g_group48.count);
+        }
+        if (frame < g_hold47.until || crash46_wait(&g_retry46, im->serial, frame)) return 0;
+    }
     if (g_botw_recover31 && g_retry31.mask && vk31_blocked(&g_retry31,vka_frame(),rs31_shape(im))) return 0;
     return 1;
 }
@@ -205,6 +214,7 @@ static int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int s
             VLOG("FG-V31 recovery: mixed depth frame=%llu retry_after=%u frames", (unsigned long long)frame,g_retry31.delay);
     }
     if (rs46_window(im)) {
+        crash48_changed(&g_group48, im->serial, up);
         if (!up) {
             int can_blit = rs_blit_ok(im->f.vk);
             unsigned delay = why == RS_WHY_PASS_MIX && can_blit ?
