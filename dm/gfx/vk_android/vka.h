@@ -412,6 +412,7 @@ extern vka_rs_stat vka_rs_st;
 extern _Atomic uint32_t vka_rs_sh[3];   // shaders made while the scale is on: all, with the fetch helper, with a pixel fetch or size query and no helper (vka_shader.c)
 extern pthread_mutex_t vka_rs_mu;       // a holder outside the recording thread reads a held image's size, scale and handle under it; a change of scale only tries it
 void vka_rs_init(void);
+int vka_crash49_window(const p_set_rt *rt);
 void vka_crash47_pair(const vka_img *color, const vka_img *depth);
 int vka_tex_rs_can(vka_img *im);                                  // im could be scaled now
 int vka_tex_rs_up(vka_img *im, VkCommandBuffer cb);               // 1 = scaled (now or already), 0 = not and not later, -1 = not this time; no render pass open in cb

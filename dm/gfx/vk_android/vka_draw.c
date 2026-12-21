@@ -719,6 +719,15 @@ static int rp_area_fits(const p_scissor *sc, int has_sc, const vka_dstate *d, co
 // answers what it was opened with. -1: a change could not be made now (a holder reads the image): the caller leaves its draw or clear out this once
 #include "vka_scale_v26.inc"
 #include "vka_drs29.inc"
+#include "vka_crash49.h"
+int vka_crash49_window(const p_set_rt *rt) {
+    if (!rt || rt->n != 1 || !rt->depth || !rt->color[0] || vka_rs_q <= VKRS_ONE) return 0;
+    const nvn_texdesc *c = &rt->color[0]->d, *z = &rt->depth->d;
+    if (!crash49_pair(rt->n, c->width, c->height, c->format, c->flags, z->width, z->height, z->format, z->flags) ||
+        c->target != NVN_TEXTURE_TARGET_2D || z->target != NVN_TEXTURE_TARGET_2D ||
+        c->levels > 1 || z->levels > 1 || c->samples > 1 || z->samples > 1) return 0;
+    return VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_SPLIT_V49", 1) == 1;
+}
 static int g_rs_forced;   // the last answer was 1x although a target is or could be scaled (the statistics' "forced to 1x")
 int vka_rp_rs(const p_set_rt *rt, int has_rt) {
     g_rs_forced = 0;
@@ -3338,6 +3347,23 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (!(dw ? dw->ind : di->ind) && (dw ? dw->count : di->count) <= 0) return;   // PEANUTS: bounded draw ranges
     if (di && (unsigned)di->itype > NVN_INDEX_TYPE_UNSIGNED_INT) SKIP("unknown index type %d: skipped", di->itype);
+    // Binding a depth texture does not imply that this draw tests it. Use
+    // a local attachment set so later draws still see the original bindings.
+    p_set_rt color49;
+    if (has_rt && vka_crash49_window(rt)) {
+        int only = crash49_color_only(d->ds.dt, d->ds.st);
+        static unsigned reports[2];
+        if (reports[only]++ < 6)
+            VLOG("FG-V49 Crash: color_only=%d depth_test=%d stencil_test=%d depth=%llu",
+                 only, (int)d->ds.dt, (int)d->ds.st, (unsigned long long)rt->depth->serial);
+        if (only) {
+            color49 = *rt;
+            color49.depth = NULL;
+            color49.has_dview = 0;
+            rt = &color49;
+        }
+        if (R.on && !rt_same(rt, has_rt, &R.rt, R.has_rt)) vka_rp_end();
+    }
     if (RUN.open && RUN.fast && di && !dw && g_inst_on && inst_fast(d, rt, has_rt, sc, has_sc, di)) {   // DM_VK_INSTANCE: the run's next object, no walk
         if (VKA_ENV("DM_VK_SHADER_STATS", 0) && g_ss_last >= 0) { ss_ent *e = &g_ss[g_ss_last]; e->draws++; e->joined++; e->inst++; e->verts += di->count > 0 ? di->count : 0; ss_tick(); }
         return;

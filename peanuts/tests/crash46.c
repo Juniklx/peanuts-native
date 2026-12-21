@@ -1,6 +1,16 @@
 #include <assert.h>
 #include "../../dm/gfx/vk_android/vka_crash46.h"
+#include "../../dm/gfx/vk_android/vka_crash49.h"
 int main(void) {
+    assert(crash49_pair(1,1280,720,0x25,9,1280,720,0x35,8));
+    assert(!crash49_pair(6,1280,720,0x25,9,1280,720,0x35,8));
+    assert(!crash49_pair(1,1280,720,0x25,8,1280,720,0x35,8));
+    assert(!crash49_pair(1,1280,720,0x25,9,960,540,0x35,8));
+    assert(!crash49_pair(1,1280,720,0x25,9,1280,720,0x3f,8));
+    assert(crash49_color_only(0,0));
+    assert(!crash49_color_only(1,0));
+    assert(!crash49_color_only(0,1));
+    assert(!crash49_color_only(1,1));
     crash47_hold h = {0};
     assert(crash47_depth(1280,720,130,8));
     assert(!crash47_depth(1280,720,122,12));
