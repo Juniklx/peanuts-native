@@ -320,7 +320,6 @@ typedef struct vka_img {
     VkImageCreateFlags cflags; uint32_t nvf; VkFormat vf[2 + VKFL_MAX];   // as created: flags and the view format list (none: nvf 0), for imageless framebuffers (DM_VK_CLASSIC_RP)
     int refs, inited, gpu_owned, cpu_dirty;
     int is_video;
-    uint8_t crash51_raster; // Crash 4 scene color identified on the recording thread
     uint8_t gl_ahb;          // PEANUTS: the image of a GL texture's AHardwareBuffer, imported (vka_tex.c img_create_gl, vka_gl.c): GL draws its content
     uint8_t v95_atlas;       // FG-V25: UI mask slot + 1 in padding after gl_ahb, 0 = original
     uint64_t last_frame;
@@ -376,7 +375,7 @@ typedef struct vka_img {
     int live_ix; struct vka_img *mnext; uint64_t vep;
     // PEANUTS: resolution scale (vka_resscale.inc): rsc: its VkImage is DM_RES_SCALE times the texture's size (w, h are the image's, d.width / d.height the texture's);
     // rs_no: it is not to be scaled (what it is, or its shape was denied): not asked again
-    uint8_t rsc, rs_no;
+    uint8_t rsc, rs_no, crash51_raster;   // Crash 4 scene tag in padding before rw_pend
     // PEANUTS: region writes queued for it and not yet copied (vka_tex.c mtl_tex_write_region; each holds a reference): it is not evicted meanwhile, and a pool drop
     // takes them back (rw_cancel_locked), since both give the image up whatever its reference count says
     uint32_t rw_pend;
