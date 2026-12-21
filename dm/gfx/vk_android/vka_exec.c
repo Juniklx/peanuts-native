@@ -1187,6 +1187,7 @@ static void clear_ds(const p_clear_ds *c) {
     if (!rc.extent.width) return;
     VkClearValue val = {.depthStencil = {c->depth, (uint32_t)c->stencil & 0xff}};
     vka_pclear pc = {-1, im, im->f.vk, asp, lv, l0, nl, rc, !part, val, val};
+    if (split49 && sm) vka_crash50_clear(&S.rt, &pc, sm);
     if (!split49 && !masked && asp && clear_in_pass(&pc)) { vka_img_written(im); g_stat_ops++; return; }
     vka_rp_end();
     if (masked) { stencil_masked(im, lv, l0, nl, rc, sm, (uint32_t)c->stencil & 0xff); vka_img_written(im); g_stat_ops++; vka_barrier(g_cb); if (!asp) return; }

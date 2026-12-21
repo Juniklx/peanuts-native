@@ -2,6 +2,19 @@
 #include "../../dm/gfx/vk_android/vka_crash46.h"
 #include "../../dm/gfx/vk_android/vka_crash49.h"
 int main(void) {
+    assert(crash50_clear(1,255,0,0,1));
+    assert(!crash50_clear(0,255,0,0,1));
+    assert(!crash50_clear(1,15,0,0,1));
+    assert(!crash50_clear(1,255,1,0,1));
+    crash50_scope mask = {3812,1525,23038,1};
+    assert(crash50_use(&mask,3812,1525,23038,0,1));
+    assert(!crash50_use(&mask,3812,1525,23038,1,1));
+    assert(!crash50_use(&mask,3812,1525,23038,0,0));
+    assert(!crash50_use(&mask,3813,1525,23038,0,1));
+    assert(!crash50_use(&mask,3812,1527,23038,0,1));
+    assert(!crash50_use(&mask,3812,1525,56457,0,1));
+    mask.valid = 0;
+    assert(!crash50_use(&mask,3812,1525,23038,0,1));
     assert(crash49_pair(1,1280,720,0x25,9,1280,720,0x35,8));
     assert(!crash49_pair(6,1280,720,0x25,9,1280,720,0x35,8));
     assert(!crash49_pair(1,1280,720,0x25,8,1280,720,0x35,8));

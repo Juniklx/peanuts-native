@@ -728,6 +728,52 @@ int vka_crash49_window(const p_set_rt *rt) {
         c->levels > 1 || z->levels > 1 || c->samples > 1 || z->samples > 1) return 0;
     return VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_SPLIT_V49", 1) == 1;
 }
+// Crash 4 clears its transition mask before drawing it. Use a private
+// attachment for that interval only. The guest depth image still receives
+// its own clear. Never reinterpret live depth or copy an unsupported format.
+static tex_t mask50;
+static crash50_scope scope50;
+void vka_crash50_clear(const p_set_rt *rt, const vka_pclear *pc, unsigned mask) {
+    uint64_t vka_frame(void);
+    scope50.valid = 0;
+    if (!VKA_ENV("DM_VK_CRASH_STENCIL_V50", 1)) return;
+    if (!crash50_clear(pc->whole, mask, pc->lv, pc->l0, pc->nl) ||
+        !(pc->asp & VK_IMAGE_ASPECT_STENCIL_BIT) || pc->im->f.vk != VK_FORMAT_D32_SFLOAT_S8_UINT) {
+        VRED_ONCE("FG-V50 Crash: retaining native mask for partial clear");
+        return;
+    }
+    vka_img *color = vka_tex_get(rt->color[0], g_cb);
+    if (!color || (!color->rsc && vka_tex_rs_up(color, g_cb) != 1)) return;
+    if (!mask50.serial) {
+        mask50.d.target = NVN_TEXTURE_TARGET_2D;
+        mask50.d.format = rt->depth->d.format;
+        mask50.d.width = 1280;
+        mask50.d.height = 720;
+        mask50.d.depth = mask50.d.levels = 1;
+        nvn_tex_layout(&mask50.d, &mask50.L);
+        mask50.serial = nvn_new_serial();
+    }
+    vka_img *im = vka_tex_get(&mask50, g_cb);
+    if (!im || im->f.vk != pc->im->f.vk || !(im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ||
+        (!im->rsc && vka_tex_rs_up(im, g_cb) != 1) || im->w != color->w || im->h != color->h) {
+        VRED_ONCE("FG-V50 Crash: no compatible scaled mask");
+        return;
+    }
+    vka_tex_own(im, g_cb);
+    vka_pclear clear = *pc;
+    clear.im = im;
+    clear.fmt = im->f.vk;
+    clear.asp = VK_IMAGE_ASPECT_STENCIL_BIT;
+    clear.rc.extent.width = im->w;
+    clear.rc.extent.height = im->h;
+    vka_barrier(g_cb);
+    vka_clear_outside(&clear);
+    vka_img_written(im);
+    scope50 = (crash50_scope){vka_frame(), rt->color[0]->serial, rt->depth->serial, 1};
+    static unsigned notes;
+    if (notes++ < 8) VLOG("FG-V50 Crash: scaled mask %ux%u frame=%llu", (unsigned)im->w,
+                           (unsigned)im->h, (unsigned long long)scope50.frame);
+}
 static int g_rs_forced;   // the last answer was 1x although a target is or could be scaled (the statistics' "forced to 1x")
 int vka_rp_rs(const p_set_rt *rt, int has_rt) {
     g_rs_forced = 0;
@@ -3356,9 +3402,15 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (reports[only]++ < 6)
             VLOG("FG-V49 Crash: color_only=%d depth_test=%d stencil_test=%d depth=%llu",
                  only, (int)d->ds.dt, (int)d->ds.st, (unsigned long long)rt->depth->serial);
-        if (only) {
+        int stencil50 = crash50_use(&scope50, vka_frame(), rt->color[0]->serial,
+                                    rt->depth->serial, d->ds.dt, d->ds.st);
+        if (stencil50) {
+            static unsigned hits;
+            if (hits++ < 8) VLOG("FG-V50 Crash: stencil draw frame=%llu", (unsigned long long)scope50.frame);
+        } else if (!only) scope50.valid = 0;
+        if (only || stencil50) {
             color49 = *rt;
-            color49.depth = NULL;
+            color49.depth = stencil50 ? &mask50 : NULL;
             color49.has_dview = 0;
             rt = &color49;
         }
