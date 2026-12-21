@@ -14,6 +14,28 @@ public final class AllGamesDefaultsTest {
             if (!id.matches("[0-9A-F]{16}") || !ids.add(id)) throw new AssertionError(id);
             ArrayList<String> env = new ArrayList<>();
             BotwDefaults.add(id, env);
+            ArrayList<String> original = new ArrayList<>(env);
+            Fg45Defaults.add(id, false, env);
+            if (!env.equals(original)) throw new AssertionError("Opt-out changed " + id);
+            Fg45Defaults.add(id, true, env);
+            if (BotwDefaults.applies(id)) {
+                if (!env.equals(original) || Fg45Defaults.eligible(id.toLowerCase(java.util.Locale.ROOT)))
+                    throw new AssertionError("BOTW changed");
+            } else {
+                if (env.size() != 9 || !env.contains("DM_VK_SHARED_FILTER_LOG=1") ||
+                        !env.contains("DM_VK_PRUNE_MS=3") || !env.contains("DM_LSFG_INPUT_COPY=1"))
+                    throw new AssertionError("Missing shared defaults " + id);
+                for (String line : env)
+                    if (line.contains("BOTW") || line.contains("FPS") || line.contains("RES_SCALE") || line.startsWith("DM_LSFG="))
+                        throw new AssertionError(line);
+                env.clear();
+                env.add("DM_VK_PRUNE_MS=0");
+                Fg45Defaults.add(id, true, env);
+                Fg45Defaults.add(id, true, env);
+                if (env.size() != 9 || env.contains("DM_VK_PRUNE_MS=3") || !env.contains("DM_VK_PRUNE_MS=0"))
+                    throw new AssertionError("Preference lost " + id);
+            }
+            env = original;
             boolean botw = id.equals("01007EF00011E000");
             if (BotwDefaults.applies(id) != botw || env.isEmpty() == botw)
                 throw new AssertionError("Incorrect BOTW defaults for " + id);

@@ -704,6 +704,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         return p != null ? p.fpsRestart(fpsModeAtStart, onScreen(selected)) : (selected == FrameRateCaps.GAME_OWNED) != gameOwnedAtStart;
     }
     private String settingsEnv(String id, Pack pack, List<String> env) {   // PEANUTS: pass the pack build for FPSLocker selection
+        if (Fg45Defaults.eligible(id)) {
+            boolean shared = Prefs.sharedOptimizations(this, id);
+            Fg45Defaults.add(id, shared, env);
+            android.util.Log.i("nxlaunch", "FG-V45 shared defaults " + id + " enabled=" + shared);
+        }
         BotwDefaults.add(id, env); // FG-V20.2: title-specific defaults before settings and overrides
         // Game resolution: the game's own setting, else the main screen's: the window size the host gives the game (window_fn), or the graphics scale and operation
         // mode that give that size (graphics_scale rows), as its profile says (Profile.resolutionEnv); nothing for a game with neither

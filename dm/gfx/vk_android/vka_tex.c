@@ -5499,7 +5499,21 @@ VkSampler vka_samp_id_rec(int id, VkFormat fmt) {
         if (id >= g_nsres) { int n = g_nsreg; g_sres = realloc(g_sres, (size_t)n * sizeof *g_sres); memset(g_sres + g_nsres, 0, (size_t)(n - g_nsres) * sizeof *g_sres); g_nsres = n; }
         const samp_par *p = &g_sreg[id];   // PEANUTS: sampler chosen by the view format
         unsigned required = fmt == VK_FORMAT_UNDEFINED ? 0 : vksf_required(p, V.minmax);
-        int nearest = required && !(feats(fmt) & required);
+        VkFormatFeatureFlags available = required ? feats(fmt) : 0;
+        int nearest = required && !(available & required);
+        if (nearest && VKA_ENV("DM_VK_SHARED_FILTER_LOG", 0)) {
+            // Protected by g_tmu. Report distinct format/feature pairs even on sampler reuse.
+            static struct { VkFormat fmt; unsigned required; } seen[16];
+            static unsigned count;
+            unsigned i = 0;
+            while (i < count && (seen[i].fmt != fmt || seen[i].required != required)) ++i;
+            if (i == count && count < 16) {
+                seen[count].fmt = fmt;
+                seen[count++].required = required;
+                VLOG("FG-V45 filter: VkFormat=%d requested=0x%x available=0x%x sampler=%d fallback=nearest",
+                     (int)fmt, required, (unsigned)available, id);
+            }
+        }
         if (!(s = g_sres[id][nearest])) {
             if (nearest) {
                 samp_par n = *p;
