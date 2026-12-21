@@ -28,3 +28,20 @@ static inline unsigned crash46_down(crash46_state *s, uint64_t id, uint64_t fram
     }
     return 0;
 }
+
+// The same excluded depth attachment can be bound every frame of a transition.
+// Hold all three window images at native size until the last conflict has passed.
+typedef struct { uint64_t until, last, serial; unsigned delay; } crash47_hold;
+static inline int crash47_depth(unsigned w, unsigned h, unsigned fmt, unsigned flags) {
+    return w == 1280 && h == 720 && fmt == 130 && flags == 8;
+}
+static inline void crash47_note(crash47_hold *h, uint64_t frame, uint64_t serial) {
+    if (!h->delay || frame >= h->until + 120) h->delay = 12;
+    else if (frame >= h->until) h->delay = h->delay == 12 ? 60 : 300;
+    h->last = frame;
+    h->serial = serial;
+    h->until = frame + h->delay;
+}
+static inline unsigned crash47_delay(const crash47_hold *h, uint64_t frame, uint64_t serial) {
+    return h->last == frame && h->serial == serial ? h->delay : 0;
+}

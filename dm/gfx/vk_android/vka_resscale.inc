@@ -58,6 +58,22 @@ static unsigned rs31_shape(const vka_img *im) {
     if (im->d.target!=NVN_TEXTURE_TARGET_2D || im->layers!=1 || im->levels!=1 || im->samples!=1) return 0;
     return vk31_shape(im->d.width,im->d.height,im->f.vk,im->d.flags);
 }
+static crash47_hold g_hold47; // g_tmu
+void vka_crash47_pair(const vka_img *color, const vka_img *depth) {
+    if (!rs46_window(color) || depth->rsc || !depth->rs_no ||
+        !crash47_depth(depth->d.width, depth->d.height, depth->f.vk, depth->d.flags) ||
+        depth->d.target != NVN_TEXTURE_TARGET_2D || depth->levels != 1 ||
+        depth->layers != 1 || depth->samples != 1) return;
+    pthread_mutex_lock(&g_tmu);
+    uint64_t frame = vka_frame();
+    int start = frame >= g_hold47.until;
+    crash47_note(&g_hold47, frame, color->serial);
+    static unsigned reports;
+    if (start && reports++ < 32)
+        VLOG("FG-V47 Crash: excluded depth=%llu frame=%llu quiet_frames=%u",
+             (unsigned long long)depth->serial, (unsigned long long)frame, g_hold47.delay);
+    pthread_mutex_unlock(&g_tmu);
+}
 // A title-specific exception for 2D array attachments only. The original
 // eligibility rules still apply to plain 2D and all non-shape constraints.
 static int rs_shape_ok(const vka_img *im) {
@@ -110,7 +126,8 @@ static int rs_can_locked(vka_img *im) {
     else if (vkrs_deny_find(&g_rs_deny, (uint32_t)d->width, (uint32_t)d->height, (uint32_t)im->f.vk, (uint32_t)d->flags) >= 0) no = 1;
     if (!no && (im->usage & VK_IMAGE_USAGE_STORAGE_BIT)) no = 1;   // (remade with storage use since: a shader writes it in the texture's pixels; every swap keeps the use, so it is not asked again either)
     if (no) { im->rs_no = 1; return 0; }   // (none of these changes for an image; a shape denied later is found at the next question)
-    if (rs46_window(im) && crash46_wait(&g_retry46, im->serial, vka_frame())) return 0;
+    if (rs46_window(im) && (vka_frame() < g_hold47.until ||
+                            crash46_wait(&g_retry46, im->serial, vka_frame()))) return 0;
     if (g_botw_recover31 && g_retry31.mask && vk31_blocked(&g_retry31,vka_frame(),rs31_shape(im))) return 0;
     return 1;
 }
@@ -189,7 +206,10 @@ static int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int s
     }
     if (rs46_window(im)) {
         if (!up) {
-            unsigned delay = crash46_down(&g_retry46, im->serial, vka_frame(), why == RS_WHY_PASS_MIX, rs_blit_ok(im->f.vk));
+            int can_blit = rs_blit_ok(im->f.vk);
+            unsigned delay = why == RS_WHY_PASS_MIX && can_blit ?
+                crash47_delay(&g_hold47, vka_frame(), im->serial) : 0;
+            if (!delay) delay = crash46_down(&g_retry46, im->serial, vka_frame(), why == RS_WHY_PASS_MIX, can_blit);
             if (delay) temporary = 2;
             VLOG("FG-V46 Crash: window %llu down reason=%d retry_frames=%u frame=%llu",
                  (unsigned long long)im->serial, why, delay, (unsigned long long)vka_frame());

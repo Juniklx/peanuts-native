@@ -1078,6 +1078,18 @@ static int present_one(const pq_item *it) {
     if (it->has_crop && it->crop[2] > 0 && it->crop[3] > 0) { cx = it->crop[0]; cy = it->crop[1]; cw = it->crop[2]; ch = it->crop[3];
         if (im && im->rsc && !vka_rs_rect(im, &cx, &cy, &cw, &ch)) { cx = cy = 0; cw = (int)im->w; ch = (int)im->h; } }   // PEANUTS: the game's crop in a scaled window texture's pixels (all of it when nothing is left of the crop)
     int ew = (int)(rot_quarter(g_pre) ? g_ext.height : g_ext.width), eh = (int)(rot_quarter(g_pre) ? g_ext.width : g_ext.height);   // the display, as the user sees it
+    if (rs_lock && im && VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0)) {
+        static int prev_w, prev_h;
+        static unsigned samples, reports;
+        ++samples;
+        if ((prev_w != cw || prev_h != ch || samples % 300 == 0) && reports < 160) {
+            ++reports;
+            VLOG("FG-V47 present: sample=%u source=%dx%d display=%dx%d scaled=%d serial=%llu",
+                 samples, cw, ch, ew, eh, (int)im->rsc, (unsigned long long)im->serial);
+        }
+        prev_w = cw;
+        prev_h = ch;
+    }
     // Fit (keep aspect) or stretch to the whole display (DM_VK_STRETCH), at DM_VK_PICTURE_SIZE % of that, placed by nxhost_picture_place; all live (the in-game panel
     // sends the switches through DM_CTL and gives the launcher's touch mapping the same rectangle, PictureFit.rect)
     // DM_VK_PICTURE_ASPECT=<w>:<h> (live; the launcher's Aspect ratio 4:3 sets 4:3): the picture's shape on screen when it is fitted, in place of the crop's own (a native 4:3

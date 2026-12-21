@@ -1,6 +1,28 @@
 #include <assert.h>
 #include "../../dm/gfx/vk_android/vka_crash46.h"
 int main(void) {
+    crash47_hold h = {0};
+    assert(crash47_depth(1280,720,130,8));
+    assert(!crash47_depth(1280,720,122,12));
+    assert(!crash47_depth(1280,720,130,9));
+    assert(!crash47_depth(1920,1080,130,8));
+    for (unsigned f=3749; f<=3817; ++f) {
+        unsigned id=1523+2*(f%3);
+        crash47_note(&h,f,id);
+        assert(crash47_delay(&h,f,id)==12);
+        assert(!crash47_delay(&h,f,id+2));
+        assert(!crash47_delay(&h,f+1,id));
+        assert(h.until==f+12);
+    }
+    assert(h.until < 4115);
+    for (unsigned f=5661; f<=5663; ++f) crash47_note(&h,f,1523+2*(f%3));
+    assert(h.until==5675);
+    crash47_note(&h,5675,1523);
+    assert(h.delay==60);
+    crash47_note(&h,h.until,1523);
+    assert(h.delay==300);
+    crash47_note(&h,h.until+120,1523);
+    assert(h.delay==12);
     crash46_state s = {0};
     assert(crash46_window(1280,720,37,9));
     assert(!crash46_window(1280,720,130,8));

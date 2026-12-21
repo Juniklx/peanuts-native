@@ -731,6 +731,11 @@ int vka_rp_rs(const p_set_rt *rt, int has_rt) {
         im[n++] = x;
         if (x->rsc) any = 1; else if (vka_tex_rs_can(x)) could = 1; else all = 0;
     }
+    // Observe even when both targets are already at 1x. This extends the
+    // window hold without a speculative upscale at the next clear.
+    if (!all && n == 2 && nc == 1 && rt->depth && im[1]->rs_no &&
+        VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0))
+        vka_crash47_pair(im[0], im[1]);
     if (!all && any && VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0)) {
         static unsigned reports;
         if (reports < 24) {
