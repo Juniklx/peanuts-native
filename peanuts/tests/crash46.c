@@ -1,7 +1,17 @@
 #include <assert.h>
 #include "../../dm/gfx/vk_android/vka_crash46.h"
 #include "../../dm/gfx/vk_android/vka_crash49.h"
+#include "../../dm/gfx/vk_android/vka_crash51.h"
 int main(void) {
+    assert(crash51_candidate(6,1280,720,122,12,130,1,1,1));
+    assert(!crash51_candidate(1,1280,720,122,12,130,1,1,1));
+    assert(!crash51_candidate(6,1280,720,122,8,130,1,1,1));
+    assert(!crash51_candidate(6,1280,720,122,12,130,1,2,1));
+    assert(!crash51_candidate(6,1280,720,122,12,130,1,1,4));
+    assert(!crash51_candidate(6,1280,720,122,12,126,1,1,1));
+    assert(crash51_flags(12,4,1,1)==8);
+    assert(crash51_flags(12,4,1,0)==12);
+    assert(crash51_flags(12,4,0,1)==12);
     assert(crash50_clear(1,255,0,0,1));
     assert(!crash50_clear(0,255,0,0,1));
     assert(!crash50_clear(1,15,0,0,1));

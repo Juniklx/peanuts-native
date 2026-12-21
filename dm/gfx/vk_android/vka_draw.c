@@ -720,6 +720,7 @@ static int rp_area_fits(const p_scissor *sc, int has_sc, const vka_dstate *d, co
 #include "vka_scale_v26.inc"
 #include "vka_drs29.inc"
 #include "vka_crash49.h"
+#include "vka_crash51.h"
 int vka_crash49_window(const p_set_rt *rt) {
     if (!rt || rt->n != 1 || !rt->depth || !rt->color[0] || vka_rs_q <= VKRS_ONE) return 0;
     const nvn_texdesc *c = &rt->color[0]->d, *z = &rt->depth->d;
@@ -784,6 +785,23 @@ int vka_rp_rs(const p_set_rt *rt, int has_rt) {
         const tex_t *t = i < nc ? rt->color[i] : rt->depth; vka_img *x = t ? vka_tex_get(t, g_cb) : NULL;
         if (!x) continue;
         im[n++] = x;
+        if (i == 0 && nc == 6 && rt->n == 6 && vka_rs_q > VKRS_ONE && rt->depth &&
+            rt->depth->d.format == 0x35 && rt->depth->d.width == 1280 && rt->depth->d.height == 720 &&
+            x->d.target == NVN_TEXTURE_TARGET_2D && x->d.flags == (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_COMPRESSIBLE) &&
+            VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_SCENE_V51", 1) &&
+            !x->par && !x->nkids && !x->no_storage && VKA_ENV("DM_VK_IMG_UPGRADE", 1)) {
+            vka_fmt z51;
+            if (vka_fmt_of(rt->depth->d.format, &z51) &&
+                crash51_candidate(nc, x->d.width, x->d.height, x->f.vk, x->d.flags, z51.vk,
+                                  x->layers, x->levels, x->samples)) {
+                if (!x->crash51_raster) {
+                    static unsigned notes;
+                    if (notes++ < 12) VLOG("FG-V51 scene: candidate=%llu excluded=%u",
+                                           (unsigned long long)x->serial, (unsigned)x->rs_no);
+                }
+                x->crash51_raster = 1;
+            }
+        }
         if (x->rsc) any = 1; else if (vka_tex_rs_can(x)) could = 1; else all = 0;
     }
     // Observe even when both targets are already at 1x. This extends the
@@ -3929,6 +3947,18 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (x1 > R.area.extent.width) x1 = R.area.extent.width; if (y1 > R.area.extent.height) y1 = R.area.extent.height;
         if (x1 <= x0 || y1 <= y0) { if (g_rtl_pass && rtl_room()) VLOG("rt log draw %u: fragment %016llx not drawn: empty scissor %d,%d %dx%d", g_rtl_d++, (unsigned long long)(sh[1] ? sh[1]->key : 0), sc->x, sc->y, sc->w, sc->h); return; }   // an empty scissor: nothing drawn
         scr = (VkRect2D){{(int32_t)x0, (int32_t)y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
+    }
+    if (R.ncolor == 6 && R.df && !d->rast_discard && VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0)) {
+        static uint64_t last51;
+        static unsigned logged51;
+        uint64_t frame51 = vka_frame();
+        if (logged51 < 120 && (!logged51 || frame51 - last51 >= 300)) {
+            ++logged51;
+            last51 = frame51;
+            VLOG("FG-V51 geometry: frame=%llu target=%ux%u viewport=%.0fx%.0f scissor=%ux%u scaled=%d",
+                 (unsigned long long)frame51, (unsigned)R.full_w, (unsigned)R.full_h,
+                 fabsf(vw), fabsf(vh), scr.extent.width, scr.extent.height, (int)R.rsc);
+        }
     }
     DY_SET(sc, scr, vk.vkCmdSetScissor(g_cb, 0, 1, &scr));
     // PEANUTS begin: track the draw's clipped (viewport ∩ scissor) box in R for subregion BC alias sync at vka_rp_end
