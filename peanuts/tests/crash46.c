@@ -3,6 +3,16 @@
 #include "../../dm/gfx/vk_android/vka_crash49.h"
 #include "../../dm/gfx/vk_android/vka_crash51.h"
 int main(void) {
+    assert(crash52_candidate(1,1280,720,77,12,130,1,1,1));
+    assert(!crash52_candidate(6,1280,720,77,12,130,1,1,1));
+    assert(!crash52_candidate(1,1920,720,77,12,130,1,1,1));
+    assert(!crash52_candidate(1,1280,1080,77,12,130,1,1,1));
+    assert(!crash52_candidate(1,1280,720,122,12,130,1,1,1));
+    assert(!crash52_candidate(1,1280,720,77,8,130,1,1,1));
+    assert(!crash52_candidate(1,1280,720,77,12,126,1,1,1));
+    assert(!crash52_candidate(1,1280,720,77,12,130,2,1,1));
+    assert(!crash52_candidate(1,1280,720,77,12,130,1,2,1));
+    assert(!crash52_candidate(1,1280,720,77,12,130,1,1,4));
     assert(crash51_candidate(6,1280,720,122,12,130,1,1,1));
     assert(!crash51_candidate(1,1280,720,122,12,130,1,1,1));
     assert(!crash51_candidate(6,1280,720,122,8,130,1,1,1));

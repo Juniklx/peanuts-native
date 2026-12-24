@@ -785,16 +785,23 @@ int vka_rp_rs(const p_set_rt *rt, int has_rt) {
         const tex_t *t = i < nc ? rt->color[i] : rt->depth; vka_img *x = t ? vka_tex_get(t, g_cb) : NULL;
         if (!x) continue;
         im[n++] = x;
-        if (i == 0 && nc == 6 && rt->n == 6 && vka_rs_q > VKRS_ONE && rt->depth &&
+        if (i == 0 && (rt->n == 6 || rt->n == 1) && vka_rs_q > VKRS_ONE && rt->depth &&
             rt->depth->d.format == 0x35 && rt->depth->d.width == 1280 && rt->depth->d.height == 720 &&
             x->d.target == NVN_TEXTURE_TARGET_2D && x->d.flags == (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_COMPRESSIBLE) &&
             VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_SCENE_V51", 1) &&
             !x->par && !x->nkids && !x->no_storage && VKA_ENV("DM_VK_IMG_UPGRADE", 1)) {
             vka_fmt z51;
             if (vka_fmt_of(rt->depth->d.format, &z51) &&
-                crash51_candidate(nc, x->d.width, x->d.height, x->f.vk, x->d.flags, z51.vk,
-                                  x->layers, x->levels, x->samples)) {
-                if (!x->crash51_raster) {
+                (crash51_candidate(nc, x->d.width, x->d.height, x->f.vk, x->d.flags, z51.vk,
+                                  x->layers, x->levels, x->samples) ||
+                 (crash52_candidate(nc, x->d.width, x->d.height, x->f.vk, x->d.flags, z51.vk,
+                                    x->layers, x->levels, x->samples) &&
+                  rt->depth->d.flags == NVN_TEXTURE_FLAGS_COMPRESSIBLE && VKA_ENV("DM_VK_CRASH_AUX_V52", 1)))) {
+                if (!x->crash51_raster && nc == 1) {
+                    static unsigned aux_notes;
+                    if (aux_notes++ < 12) VLOG("FG-V52 aux: candidate=%llu excluded=%u",
+                                               (unsigned long long)x->serial, (unsigned)x->rs_no);
+                } else if (!x->crash51_raster) {
                     static unsigned notes;
                     if (notes++ < 12) VLOG("FG-V51 scene: candidate=%llu excluded=%u",
                                            (unsigned long long)x->serial, (unsigned)x->rs_no);

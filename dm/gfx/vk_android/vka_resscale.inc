@@ -242,7 +242,12 @@ static int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int s
                  up ? "up" : "down", (unsigned long long)im->serial, (int)im->f.vk,
                  (unsigned)im->layers, ow, oh, im->w, im->h);
     }
-    if (im->crash51_raster) {
+    if (im->crash51_raster && im->f.vk == VK_FORMAT_R16G16_UNORM) {
+        static unsigned aux_notes;
+        if (aux_notes++ < 32) VLOG("FG-V52 aux: serial=%llu %s %ux%u reason=%d",
+                                   (unsigned long long)im->serial, up ? "up" : "down", im->w, im->h,
+                                   up ? -1 : why);
+    } else if (im->crash51_raster) {
         static unsigned notes;
         if (notes++ < 32) VLOG("FG-V51 scene: serial=%llu %s %ux%u storage=%d reason=%d",
                                (unsigned long long)im->serial, up ? "up" : "down", im->w, im->h,
