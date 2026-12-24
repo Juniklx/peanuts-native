@@ -2605,6 +2605,13 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                 if (!vkrs_fb_has(&s->rs_fb, r[i].binding)) continue;                                                                                // only sampled by normalized coordinates: right at any scale (#703)
                 vka_img *im = vka_tex_id_img(r[i].tid, g_cb); if (!im) continue;
                 if (split54 && im->rsc && i >= 6 && i < 12) mask54 |= 1u << (i - 6);
+                if (pass && s->key == 0x513b3ecfcd04da99ULL && VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1) {
+                    static unsigned notes55;
+                    if (notes55++ < 24)
+                        VLOG("FG-V55 fetch: stage=%d binding=%u serial=%llu fmt=%d %ux%u scaled=%d",
+                             st, (unsigned)r[i].binding, (unsigned long long)im->serial,
+                             (int)im->f.vk, (unsigned)im->w, (unsigned)im->h, !!im->rsc);
+                }
                 if (pass && im->rsc) { vka_rs_st.ctx_key = s->key; if (!vka_tex_rs_down(im, g_cb, RS_WHY_FETCH_MIX)) vka_rs_st.skip++; vka_rs_st.ctx_key = 0; }
                 if (im->rsc) { ns++; if (w && (w != im->w || h != im->h)) same = 0; w = im->w; h = im->h; } else nu++;
             }

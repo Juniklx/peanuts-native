@@ -46,7 +46,7 @@ static int g_botw_half_v27;
 #include "vka_crash46.h"
 #include "vka_crash51.h"
 static crash46_state g_retry46;
-static int g_crash46;
+static int g_crash46, g_crash55;
 static int rs46_window(const vka_img *im) {
     return g_crash46 && im->d.target == NVN_TEXTURE_TARGET_2D && im->layers == 1 &&
            im->levels == 1 && im->samples == 1 &&
@@ -103,6 +103,8 @@ void vka_rs_init(void) {
     if (e && *e && q == VKRS_ONE && strtod(e, NULL) != 1.0) VRED("res scale: DM_RES_SCALE=%s is not one of 0.5, 0.75, 1, 1.25, 1.5, 2: off", e);
     const char *recover46 = getenv("DM_VK_CRASH_RECOVER_V46");
     g_crash46 = q > VKRS_ONE && recover46 && atoi(recover46) == 1;
+    const char *retry55 = getenv("DM_VK_CRASH_RETRY_V55");
+    g_crash55 = g_crash46 && (!retry55 || atoi(retry55) == 1);
     if (g_crash46) VLOG("FG-V46 Crash: window recovery armed q=%u", q);
     g_botw_recover31 = vk31_enabled(getenv("DM_VK_BOTW_RECOVER_V31"),getenv("DM_BOTW_FIXED_V30"),getenv("DM_RENDER_SCALE"),q);
     if (g_botw_recover31) VLOG("FG-V31 recovery: armed q=%u",q);
@@ -150,7 +152,7 @@ static void rs_event(const vka_img *im, int up, int why, uint32_t ow, uint32_t o
                  im->d.format, im->f.vk, im->d.flags, ow, oh, im->w, im->h, im->bytes / 1048576.0, content, (unsigned long long)vka_frame());
     else VLOG("res scale: down (%s): texture serial %llu %ux%u NVN format %#x (VkFormat %d) flags %#x: %s%s; image %ux%u -> %ux%u, %s; %s (frame %llu)", g_rs_short[why],
               (unsigned long long)im->serial, im->d.width, im->d.height, im->d.format, im->f.vk, im->d.flags, g_rs_why[why], key, ow, oh, im->w, im->h, content,
-              temporary == 2 ? "temporary Crash window fallback" : temporary ? "temporary BOTW fallback" : "its shape stays at 1x from now on", (unsigned long long)vka_frame());
+              temporary == 3 ? "temporary Crash color fallback" : temporary == 2 ? "temporary Crash window fallback" : temporary ? "temporary BOTW fallback" : "its shape stays at 1x from now on", (unsigned long long)vka_frame());
 }
 // The image made again at the other scale (up: scaled; else 1x, why = RS_WHY_*), its content kept, swapped in place. self: the holds the caller itself has on im
 // (id_view's). Caller holds g_tmu; no render pass may be open in cb. 1 = done (or it is at that scale already), 0 = not, and not later either (up: it cannot be
@@ -231,6 +233,23 @@ static int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int s
         } else {
             VLOG("FG-V46 Crash: window %llu up %ux%u frame=%llu", (unsigned long long)im->serial,
                  (unsigned)im->w, (unsigned)im->h, (unsigned long long)vka_frame());
+        }
+    }
+    if (g_crash55 && !up && why == RS_WHY_FETCH_MIX && im->d.target == NVN_TEXTURE_TARGET_2D &&
+        im->layers == 1 && im->levels == 1 && im->samples == 1 && !im->par && !im->nkids) {
+        static uint64_t last_frame;
+        static unsigned retries, events;
+        uint64_t frame = vka_frame();
+        if (last_frame != frame) { last_frame = frame; retries = 0; }
+        if (crash55_retry(vka_rs_st.ctx_key, vka_rs_q, im->d.width, im->d.height,
+                          im->f.vk, im->d.flags, blit, retries)) {
+            // The shader still sees native pixels. Do not blacklist unrelated
+            // color attachments or prevent this image from scaling next pass.
+            temporary = 3;
+            ++retries;
+            if (++events <= 8 || events % 300 == 0)
+                VLOG("FG-V55 retry: frame=%llu serial=%llu total=%u", (unsigned long long)frame,
+                     (unsigned long long)im->serial, events);
         }
     }
     if (!up && !temporary) { int r = vkrs_deny_add(&g_rs_deny, (uint32_t)im->d.width, (uint32_t)im->d.height, (uint32_t)im->f.vk, (uint32_t)im->d.flags, (uint8_t)why); im->rs_no = 1;

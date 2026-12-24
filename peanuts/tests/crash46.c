@@ -3,6 +3,15 @@
 #include "../../dm/gfx/vk_android/vka_crash49.h"
 #include "../../dm/gfx/vk_android/vka_crash51.h"
 int main(void) {
+    assert(crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,8,1,0));
+    assert(!crash55_retry(0,8,1280,720,44,8,1,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,6,1280,720,44,8,1,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,640,720,44,8,1,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,360,44,8,1,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,130,8,1,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,12,1,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,8,0,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,8,1,2));
     assert(crash54_match(0x061ad591fc3baeeeULL,5,14,8));
     assert(!crash54_match(0x061ad591fc3baeefULL,5,14,8));
     assert(!crash54_match(0x061ad591fc3baeeeULL,1,14,8));
