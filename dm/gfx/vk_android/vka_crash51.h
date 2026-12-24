@@ -23,3 +23,12 @@ static inline int crash53_candidate(unsigned colors, unsigned width, unsigned he
 static inline unsigned crash51_flags(unsigned flags, unsigned image_bit, int candidate, int up) {
     return candidate && up ? flags & ~image_bit : flags;
 }
+
+// Crash 4 compute only. In this shader the six non-array texture descriptors
+// occupy support slots 1..6. The two storage outputs stay at native scale.
+static inline int crash54_match(unsigned long long key, unsigned stage, unsigned n, unsigned q) {
+    return key == 0x061ad591fc3baeeeULL && stage == 5 && n == 14 && q == 8;
+}
+static inline float crash54_scale(unsigned mask, unsigned slot) {
+    return slot >= 1 && slot <= 6 && (mask & (1u << (slot - 1))) ? 2.0f : 1.0f;
+}

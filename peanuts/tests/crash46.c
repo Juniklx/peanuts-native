@@ -3,6 +3,14 @@
 #include "../../dm/gfx/vk_android/vka_crash49.h"
 #include "../../dm/gfx/vk_android/vka_crash51.h"
 int main(void) {
+    assert(crash54_match(0x061ad591fc3baeeeULL,5,14,8));
+    assert(!crash54_match(0x061ad591fc3baeefULL,5,14,8));
+    assert(!crash54_match(0x061ad591fc3baeeeULL,1,14,8));
+    assert(!crash54_match(0x061ad591fc3baeeeULL,5,13,8));
+    assert(!crash54_match(0x061ad591fc3baeeeULL,5,14,6));
+    for (unsigned mask = 0; mask < 64; ++mask)
+        for (unsigned slot = 0; slot <= 8; ++slot)
+            assert(crash54_scale(mask,slot) == ((mask * 2u) & (1u << slot) ? 2.f : 1.f));
     assert(crash52_candidate(1,1280,720,77,12,130,1,1,1));
     assert(!crash52_candidate(6,1280,720,77,12,130,1,1,1));
     assert(!crash52_candidate(1,1920,720,77,12,130,1,1,1));

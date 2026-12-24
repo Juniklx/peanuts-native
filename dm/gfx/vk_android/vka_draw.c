@@ -2090,7 +2090,7 @@ static VkBufferView tbuf_view(const vka_shader *sh, int tid, const vka_res *r, i
 // fetch from the stage's i-th plain 2D texture (and unscales its size query): the library does not say which binding i is, so every entry gets the factor when all the
 // stage's plain 2D textures it fetches from or sizes are scaled images (the entries of textures it only samples are not read) and stays 1 when none is (rs_fetch_fix makes it one or the other); negative in a pixel shader whose pass and textures are
 // one size, which makes the helper fetch the pixel's own texel instead of every other one. Only shaders that read those entries are looked at (vka_shader.rs_fetch)
-static struct { uint8_t tx; uint32_t w, h; } g_rsx[VKA_NSTAGE];   // per stage, from rs_fetch_fix: its fetched 2D textures are scaled images, and their size when they have one size
+static struct { uint8_t tx, split54; uint32_t w, h; } g_rsx[VKA_NSTAGE];   // per stage, from rs_fetch_fix: its fetched 2D textures are scaled images, and their size when they have one size
 static int rs_support(const vka_dstate *d, int st, const vka_shader *sh, VkDescriptorBufferInfo *bi) {   // 1 = *bi is a support buffer with the scale in it
     float f = vka_rs_q / 4.0f, rs0 = st == 1 && R.on && R.rsc ? f : 1.0f, v = 0;
     if (g_rsx[st].tx) v = st == 1 && rs0 != 1.0f && g_rsx[st].w == R.full_w && g_rsx[st].h == R.full_h ? -f : f;
@@ -2196,6 +2196,18 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 break;
             case VKA_R_C1: if (sh->c1_len) *bi = (VkDescriptorBufferInfo){sh->c1.buf, sh->c1.off, (sh->c1_len + 15) & ~(VkDeviceSize)15}; else ok = 0; break;
             case VKA_R_SUPPORT:
+                if (st == 5 && vka_rs_on() && g_rsx[st].split54) {
+                    // Never share the uniform-factor memo with a per-input scale table.
+                    vka_span span54;
+                    if (!vka_scratch(VKA_SUPPORT_SIZE, V.ub_align, &span54)) return 0;
+                    memcpy(span54.ptr, g_support.ptr, VKA_SUPPORT_SIZE);
+                    for (unsigned j = 1; j <= 8; ++j) {
+                        float scale54 = crash54_scale(g_rsx[st].split54, j);
+                        memcpy(span54.ptr + 192 + 16 * j, &scale54, sizeof scale54);
+                    }
+                    *bi = (VkDescriptorBufferInfo){span54.buf, span54.off, VKA_SUPPORT_SIZE};
+                    break;
+                }
                 if (vka_rs_on() && rs_support(d, st, sh, bi)) break;   // PEANUTS: with the resolution scale in it (above)
                 if (st == 1 && (sh->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS) {   // word 0: the alpha test's reference
                     vka_span s;
@@ -2564,10 +2576,27 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
 // multisampled) that it fetches from or sizes by pixel (vka_shader.rs_fb; one it only samples reads right at any scale, #703) are all scaled images or none is, for
 // rs_support's one factor. A mix scales the scaled ones down for good (RS_WHY_FETCH_MIX), outside any pass.
 // After make_images (every image exists), from the walk
+// Validate the recorded descriptor order before using the shader-specific
+// index mapping. All other layouts retain the normal mixed-fetch fallback.
+static int crash54_layout(const vka_res *r) {
+    if (r[0].what != VKA_R_SUPPORT || r[0].binding != 0) return 0;
+    for (int i = 1; i <= 8; ++i) {
+        const vka_res *x = &r[5 + i];
+        if (x->binding != (unsigned)i || x->elem || !x->tid || x->dim != 1) return 0;
+        if (i <= 6) {
+            if (x->what != VKA_R_TEX || x->desc != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) return 0;
+        } else if (x->what != VKA_R_IMG || x->desc != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) return 0;
+    }
+    return 1;
+}
 static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
     for (int st = 0; st < VKA_NSTAGE; st++) {
         const vka_shader *s = sh[st]; if (!s || !s->rs_fetch || (st == 1 && d->rast_discard)) continue;
         const vka_res *r = g_wk.r[st]; int n = g_wk.n[st], ns = 0, nu = 0, same = 1, mixed = 0; uint32_t w = 0, h = 0;
+        int split54 = crash54_match(s->key, st, n, vka_rs_q) &&
+                      VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_SPLIT_V54", 1) &&
+                      crash54_layout(r);
+        unsigned mask54 = 0;
         for (int pass = 0; pass < 2; pass++) {
             ns = nu = 0; same = 1; w = h = 0;
             for (int i = 0; i < n; i++) {
@@ -2575,10 +2604,17 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                 if ((i && r[i - 1].binding == r[i].binding) || (i + 1 < n && r[i + 1].binding == r[i].binding)) continue;                       // an array of textures: read without the helper
                 if (!vkrs_fb_has(&s->rs_fb, r[i].binding)) continue;                                                                                // only sampled by normalized coordinates: right at any scale (#703)
                 vka_img *im = vka_tex_id_img(r[i].tid, g_cb); if (!im) continue;
+                if (split54 && im->rsc && i >= 6 && i < 12) mask54 |= 1u << (i - 6);
                 if (pass && im->rsc) { vka_rs_st.ctx_key = s->key; if (!vka_tex_rs_down(im, g_cb, RS_WHY_FETCH_MIX)) vka_rs_st.skip++; vka_rs_st.ctx_key = 0; }
                 if (im->rsc) { ns++; if (w && (w != im->w || h != im->h)) same = 0; w = im->w; h = im->h; } else nu++;
             }
             if (pass || !ns || !nu) break;
+            if (split54 && mask54) {
+                static unsigned notes54;
+                g_rsx[st].split54 = (uint8_t)mask54;
+                if (notes54++ < 16) VLOG("FG-V54 split: scaled_mask=%#x scaled=%d native=%d", mask54, ns, nu);
+                break;
+            }
             mixed = 1; vka_rs_st.fd_mixed++; vka_rp_end();   // a mix: the second round scales the scaled ones down (no pass open)
         }
         if (ns && !nu) { g_rsx[st].tx = 1; if (same) { g_rsx[st].w = w; g_rsx[st].h = h; } vka_rs_st.fd_all++; }
