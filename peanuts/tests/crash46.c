@@ -13,6 +13,16 @@ int main(void) {
     assert(!crash52_candidate(1,1280,720,77,12,130,2,1,1));
     assert(!crash52_candidate(1,1280,720,77,12,130,1,2,1));
     assert(!crash52_candidate(1,1280,720,77,12,130,1,1,4));
+    assert(crash53_candidate(1,1280,720,9,12,130,1,1,1));
+    assert(!crash53_candidate(6,1280,720,9,12,130,1,1,1));
+    assert(!crash53_candidate(1,1920,720,9,12,130,1,1,1));
+    assert(!crash53_candidate(1,1280,1080,9,12,130,1,1,1));
+    assert(!crash53_candidate(1,1280,720,77,12,130,1,1,1));
+    assert(!crash53_candidate(1,1280,720,9,8,130,1,1,1));
+    assert(!crash53_candidate(1,1280,720,9,12,126,1,1,1));
+    assert(!crash53_candidate(1,1280,720,9,12,130,2,1,1));
+    assert(!crash53_candidate(1,1280,720,9,12,130,1,2,1));
+    assert(!crash53_candidate(1,1280,720,9,12,130,1,1,4));
     assert(crash51_candidate(6,1280,720,122,12,130,1,1,1));
     assert(!crash51_candidate(1,1280,720,122,12,130,1,1,1));
     assert(!crash51_candidate(6,1280,720,122,8,130,1,1,1));

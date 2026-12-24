@@ -796,8 +796,15 @@ int vka_rp_rs(const p_set_rt *rt, int has_rt) {
                                   x->layers, x->levels, x->samples) ||
                  (crash52_candidate(nc, x->d.width, x->d.height, x->f.vk, x->d.flags, z51.vk,
                                     x->layers, x->levels, x->samples) &&
-                  rt->depth->d.flags == NVN_TEXTURE_FLAGS_COMPRESSIBLE && VKA_ENV("DM_VK_CRASH_AUX_V52", 1)))) {
-                if (!x->crash51_raster && nc == 1) {
+                  rt->depth->d.flags == NVN_TEXTURE_FLAGS_COMPRESSIBLE && VKA_ENV("DM_VK_CRASH_AUX_V52", 1)) ||
+                 (crash53_candidate(nc, x->d.width, x->d.height, x->f.vk, x->d.flags, z51.vk,
+                                    x->layers, x->levels, x->samples) &&
+                  rt->depth->d.flags == NVN_TEXTURE_FLAGS_COMPRESSIBLE && VKA_ENV("DM_VK_CRASH_R8_V53", 1)))) {
+                if (!x->crash51_raster && x->f.vk == VK_FORMAT_R8_UNORM) {
+                    static unsigned r8_notes;
+                    if (r8_notes++ < 12) VLOG("FG-V53 R8: candidate=%llu excluded=%u",
+                                             (unsigned long long)x->serial, (unsigned)x->rs_no);
+                } else if (!x->crash51_raster && nc == 1) {
                     static unsigned aux_notes;
                     if (aux_notes++ < 12) VLOG("FG-V52 aux: candidate=%llu excluded=%u",
                                                (unsigned long long)x->serial, (unsigned)x->rs_no);
