@@ -1981,7 +1981,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     if (!vka_scratch(VKA_SUPPORT_SIZE, V.ub_align, &span54)) return 0;
                     memcpy(span54.ptr, g_support.ptr, VKA_SUPPORT_SIZE);
                     for (unsigned j = 1; j <= 8; ++j) {
-                        float scale54 = crash54_scale(g_rsx[st].split54, j);
+                        float scale54 = crash54_scale(g_rsx[st].split54, j, vka_rs_q);
                         memcpy(span54.ptr + 192 + 16 * j, &scale54, sizeof scale54);
                     }
                     *bi = (VkDescriptorBufferInfo){span54.buf, span54.off, VKA_SUPPORT_SIZE};
@@ -2426,9 +2426,9 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                 static unsigned counts59[2];
                 unsigned ok59 = !!g_native59.view, count59 = ++counts59[ok59];
                 if (count59 <= 4 || !(count59 % 300))
-                    VLOG("FG-V59 native: shader=%016llx binding=%u active=%u total=%u frame=%llu",
+                    VLOG("FG-V59 native: shader=%016llx binding=%u active=%u total=%u frame=%llu q=%u",
                          (unsigned long long)s->key, (unsigned)src59->binding, ok59, count59,
-                         (unsigned long long)vka_frame());
+                         (unsigned long long)vka_frame(), vka_rs_q);
                 if (ok59) {
                     g_native59.id = src59->tid;
                     g_native59.binding = src59->binding;

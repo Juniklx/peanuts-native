@@ -9,7 +9,7 @@ int main(void) {
     assert(crash59_reader(0xec7765177d3604eaULL,1,8,1));
     assert(!crash59_reader(0,1,8,1));
     assert(!crash59_reader(0x49addb0c7f23176fULL,5,8,1));
-    assert(!crash59_reader(0x49addb0c7f23176fULL,1,6,1));
+    assert(crash59_reader(0x49addb0c7f23176fULL,1,6,1));
     assert(!crash59_reader(0x49addb0c7f23176fULL,1,8,2));
     assert(!crash59_reader(0x49addb0c7f23176fULL,1,8,0));
     assert(crash55_retry(0xec7765177d3604eaULL,8,1280,720,44,8,1,0,1,1));
@@ -19,7 +19,7 @@ int main(void) {
     assert(!crash55_retry(1,8,1280,720,44,8,1,2,1,1));
     assert(!crash55_retry(1,8,1280,720,44,8,0,0,1,1));
     assert(!crash55_retry(1,8,1280,720,130,8,1,0,1,1));
-    assert(!crash55_retry(1,6,1280,720,44,8,1,0,1,1));
+    assert(crash55_retry(1,6,1280,720,44,8,1,0,1,1));
     assert(!crash55_retry(1,8,1280,720,44,12,1,0,1,1));
     assert(!crash55_retry(1,8,640,720,44,8,1,0,1,1));
     assert(crash55_retry(0x49addb0c7f23176fULL,8,1280,720,44,8,1,1,1,0));
@@ -30,7 +30,7 @@ int main(void) {
     assert(!crash55_retry(0,8,1280,720,44,8,1,0,1,0));
     assert(crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,8,1,0,0,0));
     assert(!crash55_retry(0,8,1280,720,44,8,1,0,0,0));
-    assert(!crash55_retry(0x513b3ecfcd04da99ULL,6,1280,720,44,8,1,0,0,0));
+    assert(crash55_retry(0x513b3ecfcd04da99ULL,6,1280,720,44,8,1,0,0,0));
     assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,640,720,44,8,1,0,0,0));
     assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,360,44,8,1,0,0,0));
     assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,130,8,1,0,0,0));
@@ -41,10 +41,26 @@ int main(void) {
     assert(!crash54_match(0x061ad591fc3baeefULL,5,14,8));
     assert(!crash54_match(0x061ad591fc3baeeeULL,1,14,8));
     assert(!crash54_match(0x061ad591fc3baeeeULL,5,13,8));
-    assert(!crash54_match(0x061ad591fc3baeeeULL,5,14,6));
-    for (unsigned mask = 0; mask < 64; ++mask)
-        for (unsigned slot = 0; slot <= 8; ++slot)
-            assert(crash54_scale(mask,slot) == ((mask * 2u) & (1u << slot) ? 2.f : 1.f));
+    assert(crash54_match(0x061ad591fc3baeeeULL,5,14,6));
+    assert(crash60_source(6,1920,1080));
+    assert(crash60_source(8,2560,1440));
+    assert(!crash60_source(6,2560,1440));
+    assert(!crash60_source(8,1920,1080));
+    assert(!crash60_source(6,1920,720));
+    assert(!crash60_source(6,1280,1080));
+    for (unsigned q = 0; q <= 12; ++q) {
+        int supported = q == 6 || q == 8;
+        assert(crash54_match(0x061ad591fc3baeeeULL,5,14,q) == supported);
+        assert(crash55_retry(0x513b3ecfcd04da99ULL,q,1280,720,44,8,1,0,0,0) == supported);
+        assert(!crash55_retry(1,q,1280,720,44,8,1,2,1,1));
+        assert(crash59_reader(0x49addb0c7f23176fULL,1,q,1) == supported);
+        for (unsigned mask = 0; mask < 64; ++mask)
+            for (unsigned slot = 0; slot <= 8; ++slot) {
+                float expected = q == 6 ? 1.5f : 2.f;
+                assert(crash54_scale(mask,slot,q) ==
+                       (supported && ((mask * 2u) & (1u << slot)) ? expected : 1.f));
+            }
+    }
     assert(crash52_candidate(1,1280,720,77,12,130,1,1,1));
     assert(!crash52_candidate(6,1280,720,77,12,130,1,1,1));
     assert(!crash52_candidate(1,1920,720,77,12,130,1,1,1));

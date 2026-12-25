@@ -1,5 +1,6 @@
 // The texture and sampler pools as descriptor tables: registration, the per-draw ID lookups and their memo, views, samplers, pool reads (DM_VK_POOL_FB)
 #include "vka_tex_int.h"
+#include "vka_crash51.h"
 #include "vka_bc4_r8_v95.h"
 #include "vka_mask2x_v96.h"
 #include "vka_ui39.h"
@@ -1249,7 +1250,7 @@ VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkForma
                                     VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
         if (!im->rsc || !im->gpu_owned || im->par || im->nkids || im->samples != 1 ||
             im->d.width != 1280 || im->d.height != 720 || im->d.flags != 8 ||
-            im->w != 2560 || im->h != 1440 || im->f.vk != VK_FORMAT_B8G8R8A8_UNORM ||
+            !crash60_source(vka_rs_q, im->w, im->h) || im->f.vk != VK_FORMAT_B8G8R8A8_UNORM ||
             (feats(im->f.vk) & need) != need || view_fmt(&e, im).view != im->f.vk)
             return VK_NULL_HANDLE;
     }
@@ -1288,7 +1289,7 @@ VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkForma
     }
     if (native59) {
         VkImageSubresourceLayers sr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        VkImageBlit b = {sr, {{0,0,0}, {2560,1440,1}}, sr, {{0,0,0}, {1280,720,1}}};
+        VkImageBlit b = {sr, {{0,0,0}, {(int32_t)im->w,(int32_t)im->h,1}}, sr, {{0,0,0}, {1280,720,1}}};
         vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, s->res->img,
                           VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
         *actual = fmt;
