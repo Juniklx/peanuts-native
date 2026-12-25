@@ -1913,6 +1913,15 @@ typedef struct {
     VkFormat fmt[3];
 } scene_reads;
 static scene_reads g_shrine36;
+uint64_t vka_crash63_source(int id, uint64_t *version, VkImage *image);
+static uint64_t walk63;
+static struct {
+    crash63_key key;
+    VkCommandBuffer cb;
+    VkImage image;
+    VkImageView view;
+    VkFormat fmt;
+} cached63;
 // Per walk, never store the temporary descriptor in the texture memo.
 static struct { VkImageView view; VkFormat fmt; int id; unsigned binding; } g_native59;
 static unsigned g_ground37_layout;
@@ -2119,6 +2128,7 @@ static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE], has_rw_img; char why[VKA_NS
 static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     uint64_t t0_ = g_prof ? cntvct() : 0;
     vka_texu_elem = g_draw_env_snapshot ? g_draw_texu_elem : VKA_ENV("DM_VK_TEXU_ELEM", 1);   // see vka_bind.h (live, A/B)
+    ++walk63;
     g_native59.view = VK_NULL_HANDLE;
     if (vka_rs_on()) memset(g_rsx, 0, sizeof g_rsx);   // (rs_fetch_fix sets it for the walk's draw or dispatch)
     g_wk.has_rw_img = 0;
@@ -2415,9 +2425,35 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
             if (src59 && crash59_reader(s->key, st, vka_rs_q, ns) &&
                 src59->desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER &&
                 src59->dim == 1 && !src59->elem &&
-                VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_NATIVE_V59", 1) == 1 &&
-                (frame59 != vka_frame() || crash62_budget(vka_rs_q, attempts59,
-                    VKA_ENV("DM_VK_CRASH_THIRD_V62", 1)))) {
+                VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_NATIVE_V59", 1) == 1) {
+                uint64_t now63 = vka_frame(), version63 = 0;
+                VkImage image63 = VK_NULL_HANDLE;
+                int enable63 = (vka_rs_q == 5 || vka_rs_q == 6) && !g_wk.has_rw_img &&
+                               VKA_ENV("DM_VK_CRASH_REUSE_V63", 1) == 1;
+                uint64_t serial63 = enable63 ? vka_crash63_source(src59->tid, &version63, &image63) : 0;
+                crash63_key key63 = {now63, vka_n_rp, walk63, serial63, version63, src59->tid};
+                int reuse63 = serial63 && cached63.view && cached63.image == image63 &&
+                    crash63_reuse(cached63.key, key63, cached63.cb == g_cb, R.on, g_wk.has_rw_img);
+                if (vka_rs_q == 5 || vka_rs_q == 6) {
+                    static unsigned checked63, valid63, hits63;
+                    ++checked63;
+                    valid63 += serial63 != 0;
+                    hits63 += !!reuse63;
+                    if (checked63 <= 4 || !(checked63 % 300))
+                        VLOG("FG-V63 reuse: checked=%u valid=%u hits=%u frame=%llu q=%u",
+                             checked63, valid63, hits63, (unsigned long long)now63, vka_rs_q);
+                }
+                if (reuse63) {
+                    g_native59.id = src59->tid;
+                    g_native59.binding = src59->binding;
+                    g_native59.view = cached63.view;
+                    g_native59.fmt = cached63.fmt;
+                    cached63.key = key63;
+                    break;
+                }
+                cached63.view = VK_NULL_HANDLE;
+                if (frame59 == now63 && !crash62_budget(vka_rs_q, attempts59,
+                    VKA_ENV("DM_VK_CRASH_THIRD_V62", 1))) goto mixed_native;
                 if (frame59 != vka_frame()) { frame59 = vka_frame(); attempts59 = 0; }
                 ++attempts59;
                 vka_rp_end();
@@ -2439,6 +2475,15 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                          (unsigned long long)s->key, (unsigned)src59->binding, ok59, count59,
                          (unsigned long long)vka_frame(), vka_rs_q);
                 if (ok59) {
+                    if (serial63) {
+                        // A copy ends the previous pass. Only its immediate successor can reuse it.
+                        key63.pass = vka_n_rp + 1;
+                        cached63.key = key63;
+                        cached63.image = image63;
+                        cached63.cb = g_cb;
+                        cached63.view = g_native59.view;
+                        cached63.fmt = g_native59.fmt;
+                    }
                     g_native59.id = src59->tid;
                     g_native59.binding = src59->binding;
                     break;
@@ -2450,6 +2495,7 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                 if (notes54++ < 16) VLOG("FG-V54 split: scaled_mask=%#x scaled=%d native=%d", mask54, ns, nu);
                 break;
             }
+mixed_native:
             mixed = 1; vka_rs_st.fd_mixed++; vka_rp_end();   // a mix: the second round scales the scaled ones down (no pass open)
         }
         if (ns && !nu) { g_rsx[st].tx = 1; if (same) { g_rsx[st].w = w; g_rsx[st].h = h; } vka_rs_st.fd_all++; }

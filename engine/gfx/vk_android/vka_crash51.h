@@ -60,3 +60,14 @@ static inline int crash59_reader(unsigned long long key, unsigned stage, unsigne
 static inline int crash62_budget(unsigned q, unsigned attempts, int enabled) {
     return attempts < 2 || (attempts == 2 && q == 5 && enabled == 1);
 }
+
+// A cached read can serve the next draw of the same open pass only.
+typedef struct {
+    unsigned long long frame, pass, walk, serial, version;
+    int id;
+} crash63_key;
+static inline int crash63_reuse(crash63_key a, crash63_key b, int same_cb, int open, int writable) {
+    return open && same_cb && !writable && a.id > 0 && a.id == b.id && a.serial &&
+           a.serial == b.serial && a.version == b.version && a.frame == b.frame &&
+           a.pass == b.pass && b.walk == a.walk + 1;
+}

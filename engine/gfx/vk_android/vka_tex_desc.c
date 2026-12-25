@@ -913,6 +913,25 @@ int vka_tex_id_in_pass(int id) {
     pthread_mutex_unlock(&g_tmu);
     return r;
 }
+// Sample registry state without keeping a pointer to guest texture storage.
+uint64_t vka_crash63_source(int id, uint64_t *version, VkImage *image);
+uint64_t vka_crash63_source(int id, uint64_t *version, VkImage *image) {
+    if (id <= 0 || id >= (1 << 20)) return 0;
+    uint64_t serial = 0;
+    pthread_mutex_lock(&g_tmu);
+    const treg_ent *te = treg_lookup(id);
+    smap_ent *entry = te->t.serial ? map_get(te->t.serial) : NULL;
+    vka_img *im = entry ? entry->im : NULL;
+    if (g_tver && im && im->img && im->gpu_owned && im->rsc && !im->cpu_dirty &&
+        !im->par && !im->nkids && !im->m.fam && !im->gl_ahb && !in_fb(im)) {
+        serial = im->serial;
+        *version = ((uint64_t)atomic_load_explicit(&g_tgen, memory_order_acquire) << 32) |
+                   atomic_load_explicit(&g_tver[id], memory_order_acquire);
+        *image = im->img;
+    }
+    pthread_mutex_unlock(&g_tmu);
+    return serial;
+}
 typedef struct { int id; uint8_t dim; uint32_t ver, gen; vka_img *im; VkImageView v; VkFormat fmt; vksm_stamp stamp; } vmemo;   // keep the view's resolved format with its handle
 static vmemo g_vm[8192];
 static inline vmemo *vm_slot(int id, uint8_t dim) { return &g_vm[(((unsigned)id * 2654435761u) ^ ((unsigned)dim * 40503u)) & 8191]; }

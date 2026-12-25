@@ -3,6 +3,14 @@
 #include "../../engine/gfx/vk_android/vka_crash49.h"
 #include "../../engine/gfx/vk_android/vka_crash51.h"
 int main(void) {
+    crash63_key a63 = {10,20,30,40,50,60}, b63 = {10,20,31,40,50,60};
+    assert(crash63_reuse(a63,b63,1,1,0));
+    assert(!crash63_reuse(a63,b63,0,1,0));
+    assert(!crash63_reuse(a63,b63,1,0,0));
+    assert(!crash63_reuse(a63,b63,1,1,1));
+#define MISS63(field) do { crash63_key c = b63; ++c.field; assert(!crash63_reuse(a63,c,1,1,0)); } while (0)
+    MISS63(frame); MISS63(pass); MISS63(walk); MISS63(serial); MISS63(version); MISS63(id);
+#undef MISS63
     for (unsigned q = 4; q <= 8; ++q)
         for (unsigned i = 0; i < 6; ++i) {
             assert(crash62_budget(q,i,0) == (i < 2));
