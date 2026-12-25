@@ -335,6 +335,150 @@ int main(void) {
               "drained-queue burst skewed smoothed_interval: before=%.5f after=%.5f", before, p.smoothed_interval);
     }
 
+    // FG-V1: isolated 180 ms hitch followed by 30 FPS. Fixed x2 recovers faster,
+    // while default and target mode retain the original one-second safety interval.
+    for (int mode = 0; mode < 3; mode++) {
+        lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
+        p.fixed_recovery_s = mode ? 0.25f : 0.0f;
+        int target = mode == 2 ? 60 : 0;
+        double t = 10.0; uint64_t rns = 16658337;
+        for (int i = 0; i < 150; i++, t += P30)
+            vka_fg_pace_step(&p, &cnt, &ws, 3, 2, target, P30, rns, t, 1, 0, P30);
+        t += 0.18;
+        vka_fg_pace_out gap = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, target, P30, rns, t, 1, 0, P30);
+        CHECK(!gap.ng, "hitch must suspend generation");
+        CHECK(fabs(p.stable_until - t - (mode == 1 ? 0.25 : 1.0)) < 0.001, "recovery duration mode=%d", mode);
+        int resumed = 0;
+        for (int i = 0; i < 18; i++) {
+            t += P30;
+            vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, target, P30, rns, t, 0, 0, P30);
+            resumed |= o.ng > 0;
+        }
+        CHECK(resumed == (mode == 1), "short recovery applies only to enabled fixed x2 mode=%d", mode);
+    }
+
+    // FG-V2: actual stable arrivals can recover early; bursts and irregular arrivals cannot.
+    for (int mode = 0; mode < 3; mode++) {
+        lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
+        p.fixed_recovery_s = 0.25f;
+        p.recovery_nominal_s = mode == 0 ? 0.0f : (float)P30;
+        double t = 10.0; uint64_t rns = 16658337;
+        for (int i = 0; i < 30; i++, t += P30)
+            vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 0, P30, rns, t, 1, 0, P30);
+        t += 0.18;
+        vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 0, P30, rns, t, 1, 0, P30);
+        int resumed = 0;
+        for (int i = 0; i < 5; i++) {
+            t += mode == 2 ? (i % 2 ? 0.060 : 0.005) : P30;
+            vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 0, P30, rns, t, 0, 0, P30);
+            resumed |= o.ng > 0;
+        }
+        CHECK(resumed == (mode == 1), "adaptive recovery stable-only mode=%d resumed=%d", mode, resumed);
+    }
+
+    // FG-V2: the 60.03 Hz grid survives 44 ms real-frame intervals, without
+    // imposing the fixed cadence on genuine 15 FPS input or incompatible targets.
+    for (int mode = 0; mode < 4; mode++) {
+        lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
+        p.fixed_hold_grid = mode != 0;
+        double t = 10.0, dt = mode == 3 ? 1.0 / 15.0 : 0.044;
+        double per = mode == 2 ? 1.0 / 29.0 : P30;
+        uint64_t rns = 16658337;
+        vka_fg_pace_out o = {0};
+        for (int i = 0; i < 60; i++, t += dt)
+            o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 0, per, rns, t, 1, 0, dt);
+        CHECK(o.ng == 1 && o.fixed_grid == (mode == 1), "fixed hold eligibility mode=%d", mode);
+        if (mode == 1) CHECK(fabs(o.hold - rns / 1e9) < 1e-7, "FG-V2 exact refresh hold");
+        else CHECK(o.hold > 0.019, "FG-V2 fallback preserved mode=%d hold=%f", mode, o.hold);
+    }
+
+    // FG-V7: ideal steady input on either panel, fixed 60 FPS output.
+    for (unsigned slots = 1; slots <= 2; slots++)
+    for (int fps = 30; fps <= 60; fps += 5) {
+        lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
+        p.fractional_60 = 1; p.min_base = 30.0f;
+        double t = 10.0, dt = 1.0 / fps;
+        uint64_t rns = slots == 1 ? 16666667 : 8333333;
+        size_t prev = 0, generated = 0;
+        for (int i = 0; i < fps * 15; i++, t += dt) {
+            vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, prev, 0, dt);
+            CHECK(o.fractional && o.fractional_slots == slots && o.ng <= 1 && fabs(o.hold - slots * rns / 1e9) < 1e-8, "fractional mode output at %d, slots %u", fps, slots);
+            prev = o.ng;
+            if (i >= fps * 5) generated += o.ng;
+        }
+        CHECK(fabs((double)generated / 10 - (60 - fps)) <= 0.3, "fractional %d fps: generated %zu in 10s", fps, generated);
+        // A full FIFO must not accrue a catch-up burst.
+        for (int i = 0; i < 10; i++, t += dt) {
+            vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, prev, 0.012, 0);
+            CHECK(o.ng == 0 && p.output_credit == 0, "fractional FIFO suppression at %d", fps);
+            prev = o.ng;
+        }
+        // Return to native 60 without remaining synthetic debt.
+        for (int i = 0; i < 180; i++, t += P60) {
+            vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, prev, 0, P60);
+            prev = o.ng;
+            if (i >= 120) CHECK(!o.ng, "fractional recovery to 60 native from %d", fps);
+        }
+    }
+    CHECK(!vka_fg_fractional_eligible(0, 60, P60, 16666667) &&
+          !vka_fg_fractional_eligible(1, 0, P60, 16666667) &&
+          !vka_fg_fractional_eligible(1, 60, P30, 16666667) &&
+          !vka_fg_fractional_eligible(1, 60, P60, 11111111) &&
+          !vka_fg_fractional_eligible(1, 60, P60, 0) &&
+          !vka_fg_fractional_eligible(1, 120, P60, 8333333) &&
+          vka_fg_fractional_slots(1, 60, P60, 8333333) == 2 &&
+          vka_fg_fractional_slots(1, 60, P60, 8341667) == 2 &&
+          vka_fg_fractional_slots(1, 60, P60, 8470000) == 2 &&
+          vka_fg_fractional_slots(1, 60, P60, 16683333) == 1,
+          "fractional eligibility: 60/120 incl off nominal, not 90/unknown/fixed/30cap/target120");
+
+    // FG-V7: mode change clears fractional debt and starts warm-up, not
+    // chain input numbering. Ordinary 4-8ms acquisition on 120Hz must not
+    // trigger the 60FPS output's half-period congestion guard.
+    {
+        lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
+        p.fractional_60 = p.fractional_guard = 1;
+        double t = 10.0;
+        for (int i = 0; i < 240; i++, t += 1.0 / 45)
+            vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, 16666667, t, 0, 0, 0.004);
+        p.output_credit = 0.9f; p.fractional_cooldown = 3;
+        uint64_t old_count = cnt;
+        vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, 8333333, t, 0, 0, 0.004);
+        CHECK(o.fractional_slots == 2 && !o.ng && !p.fractional_cooldown && p.output_credit == 0 && cnt == old_count + 1, "60 to 120 transition");
+        t += 1.0 / 45;
+        o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, 8333333, t, 0, 0.006, 0);
+        CHECK(!o.throttled, "120 Hz guard uses output period");
+        t += 1.0 / 45;
+        o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, 8333333, t, 0, 0.010, 0);
+        CHECK(o.throttled && !o.ng, "120 Hz actual FIFO congestion");
+        t += 1.0 / 45;
+        o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, 11111111, t, 0, 0, 0.004);
+        CHECK(!o.fractional && !p.fractional_slots && !p.fractional_target_hz, "unsupported panel exits adaptive");
+    }
+
+    // FG-V6: two successive stalls arm the guard; real-only frames continue
+    // and three clear inputs exhaust it without retaining output credit.
+    {
+        lsfg_pacer p = {0}; uint64_t cnt = 0; uint32_t ws = 0;
+        p.fractional_60 = p.fractional_guard = 1;
+        double t = 10.0; const uint64_t rns = 16666667;
+        for (int i = 0; i < 240; i++, t += P30)
+            vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, 1, 0, P30);
+        for (int i = 0; i < 2; i++, t += P30) {
+            vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, 1, 0.012, 0);
+            CHECK(!o.ng, "guard FIFO stall %d", i);
+        }
+        CHECK(p.fractional_cooldown == 3, "guard must arm after two stalls");
+        for (int i = 0; i < 3; i++, t += P30) {
+            vka_fg_pace_out o = vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, 0, 0, P30);
+            CHECK(!o.ng && p.output_credit == 0 && p.fractional_cooldown == (unsigned)(2-i), "guard cooldown %d", i);
+        }
+        int generated = 0;
+        for (int i = 0; i < 120; i++, t += P30)
+            generated += (int)vka_fg_pace_step(&p, &cnt, &ws, 3, 2, 60, P60, rns, t, 0, 0, P30).ng;
+        CHECK(generated > 0, "guard must allow generation to resume");
+    }
+
     if (fails) { printf("t_android_fgpace: %d failed\n", fails); return 1; }
     printf("t_android_fgpace: ok\n");
     return 0;

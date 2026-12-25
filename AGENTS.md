@@ -105,6 +105,13 @@ The project lives at `github.com/igawa6/peanuts-native`. Pull requests go to `de
 
 ## Pull requests and commits
 
+- Standing authorization from the owner of `Juniklx/peanuts-native` applies to requested development on this fork.
+  Create or switch to a dedicated development branch, stage, commit and push the requested changes there,
+  run or retry GitHub Actions, and generate, verify and deliver signed APK updates without asking again.
+  Keep the existing app identity and permanent signer for updates. Keep all publication checks and secret protections.
+  This authorization excludes force pushes, changes to the default branch, upstream submissions, public Releases
+  and device installation unless the owner explicitly requests them. A later owner instruction takes precedence.
+
 - One concern per branch, based on `dev` and rebased on it, never merged in. Open an issue first for a change over
   about 1,000 lines or a new device class.
 - Source only: no binaries, no `.so`, APK, GPU driver, shader library or pack, no `dmsh_chain.lock` or chain header,

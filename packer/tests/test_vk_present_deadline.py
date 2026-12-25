@@ -64,8 +64,9 @@ int main(void) {
 #include <stddef.h>
 #include <stdatomic.h>
 #include "engine/gfx/vk_android/vka_panel.h"
+#include "engine/gfx/vk_android/vka_fg_present_ids.h"
 typedef int VkResult;
-enum { VK_ERROR_DEVICE_LOST = -4, VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE = 1,
+enum { VK_SUCCESS = 0, VK_SUBOPTIMAL_KHR = 1000001003, VK_ERROR_DEVICE_LOST = -4, VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE = 1,
        VK_STRUCTURE_TYPE_PRESENT_INFO_KHR = 2 };
 typedef struct { uint32_t presentID; uint64_t desiredPresentTime; } VkPresentTimeGOOGLE;
 typedef struct { int sType; const void *pNext; unsigned swapchainCount; const VkPresentTimeGOOGLE *pTimes; } VkPresentTimesInfoGOOGLE;
@@ -73,7 +74,8 @@ typedef struct { int sType; const VkPresentTimesInfoGOOGLE *pNext; unsigned wait
     const int *pWaitSemaphores; unsigned swapchainCount; const int *pSwapchains; const uint32_t *pImageIndices; } VkPresentInfoKHR;
 static struct { int q, qmu, display_timing; } V = {1, 1, 1};
 static struct { int fence; } g_fr[1];
-static int g_sdone[1], g_swap, g_fg_on;
+static int g_sdone[1], g_swap, g_fg_on, g_fg_ids_on;
+static vkfg_ids g_fg_ids;
 static uint64_t g_refresh_ns = 8437500, g_last_desired;
 static vkpanel g_panel;
 static vkgrid g_grid;
@@ -81,7 +83,9 @@ static _Atomic uint32_t g_grid_timed, g_grid_late, g_grid_presents;
 static _Atomic uint64_t g_presentation_deadline; // PEANUTS: current display metadata
 _Atomic uint64_t dm_present_ns;   // hle_thread.c: DM_HITCH_DUMP's clock
 static uint64_t test_now, queue_delay, wait_delay, deadline;
-static int submit_error, hung, submitted, presented, unlocked;
+static uint64_t test_ticket = 7;
+static double test_hold;
+static int submit_error, present_error, hung, submitted, presented, unlocked;
 int nxhost_fps_limit_get(void);
 static uint64_t now_ns(void) { return test_now; }
 static int vka_hung(void) { return hung; }
@@ -96,14 +100,19 @@ static VkResult submit(int q, int n, const void *si, int fence) {
 static VkResult present(int q, const VkPresentInfoKHR *pi) {
     (void)q; assert(submitted && !unlocked && pi->pNext);
     const VkPresentTimeGOOGLE *pt = pi->pNext->pTimes;
-    assert(pt->presentID == 7); deadline = pt->desiredPresentTime;
-    assert(deadline >= test_now); presented++; return 0;
+    if (g_fg_ids_on) {
+        assert(pt->presentID && pt->presentID == g_fg_ids.next);
+        const vkfg_id_entry *e = &g_fg_ids.e[pt->presentID % VKFG_ID_RING];
+        assert(e->ticket == test_ticket && e->generated == !test_ticket);
+    } else assert(pt->presentID == test_ticket);
+    deadline = pt->desiredPresentTime;
+    assert(deadline >= test_now); presented++; return present_error;
 }
 static struct { VkResult (*vkQueueSubmit)(int, int, const void *, int);
     VkResult (*vkQueuePresentKHR)(int, const VkPresentInfoKHR *); } vk = {submit, present};
-typedef struct { double period, hold; uint64_t ticket; } item;
+typedef struct { double period, hold; uint64_t ticket; const void *src; } item;
 static void exercise(void) {
-    item value = {1. / 120, 0, 7}; const item *it = &value;
+    item value = {1. / 120, test_hold, test_ticket, test_ticket ? NULL : &test_ticket}; const item *it = &value;
     uint32_t idx = 0; unsigned k = 0; int si = 0; VkResult r;
 '''
         body = early + '\n    test_now += wait_delay;\n' + tail + '\n    (void)pr;\n}\n'
@@ -114,8 +123,9 @@ static void reset(void) {
     g_panel.period = g_refresh_ns; g_panel.last = anchor;
     g_grid.last = anchor; g_last_desired = 0;
     g_grid_timed = g_grid_late = g_grid_presents = 0;
-    test_now = anchor + 2000000; queue_delay = wait_delay = deadline = 0; dm_present_ns = 0;
-    submit_error = hung = submitted = presented = unlocked = 0;
+    test_now = anchor + 2000000; queue_delay = wait_delay = deadline = 0;
+    submit_error = present_error = hung = submitted = presented = unlocked = 0;
+    g_fg_on = g_fg_ids_on = 0; vkfg_ids_reset(&g_fg_ids); test_ticket = 7; test_hold = 0;
 }
 int main(void) {
     // The next four-refresh target is 33.75 ms after the anchor. A wait
@@ -136,6 +146,35 @@ int main(void) {
     reset(); g_presentation_deadline = 11333333; test_now = 1000000000 + 27000000; exercise();
     assert(g_grid_late == 1 && g_grid.last >= test_now + g_presentation_deadline);
     g_presentation_deadline = 0;
+    // FG-V1: 30 Hz game on measured 60.03 Hz output. Real/generated share a grid;
+    // neither gets the 30 FPS limiter's two-refresh period while interpolating.
+    reset(); g_refresh_ns = g_panel.period = 16658337; g_fg_on = 1; test_hold = 1. / 60;
+    test_ticket = 0; exercise(); uint64_t first = g_grid.last;
+    assert(first && g_grid_timed == 1 && g_grid_presents == 1);
+    submitted = presented = unlocked = 0; test_ticket = 7; exercise();
+    assert(g_grid.last == first + g_panel.period && g_grid_timed == 2 && g_grid_presents == 2);
+    // FG-V6: actual production scheduling block uses independent nonzero IDs
+    // while retaining real-frame tickets; accepted and rejected presents differ.
+    reset(); g_fg_on = g_fg_ids_on = 1; test_hold = 1. / 60;
+    test_ticket = 0; exercise(); uint32_t gen_id = g_fg_ids.next;
+    assert(gen_id && g_fg_ids.accepted[1] == 1 && g_fg_ids.pending[1] == 1);
+    submitted = presented = unlocked = 0; test_ticket = 7; exercise();
+    uint32_t real_id = g_fg_ids.next;
+    assert(real_id != gen_id && g_fg_ids.accepted[0] == 1);
+    const vkfg_id_entry *e = vkfg_id_report(&g_fg_ids, real_id, g_grid.last, g_panel.period);
+    assert(e && e->ticket == 7 && !e->generated);
+    submitted = presented = unlocked = 0; test_ticket = 8; present_error = -1; exercise();
+    assert(g_fg_ids.failed[0] == 1 && g_fg_ids.accepted[0] == 1);
+    // FG-V7: on a 120Hz phone, 60FPS output holds two physical refreshes.
+    g_refresh_ns = 8325700;
+    reset(); g_fg_on = g_fg_ids_on = 1; test_hold = 2.0 * g_refresh_ns / 1e9;
+    test_ticket = 0; exercise(); uint64_t phone_first = g_grid.last;
+    submitted = presented = unlocked = 0; test_ticket = 7; exercise();
+    assert(g_grid.last == phone_first + 2 * g_panel.period);
+    submitted = presented = unlocked = 0; test_ticket = 8; exercise();
+    assert(g_grid.last == phone_first + 4 * g_panel.period);
+    assert(g_fg_ids.accepted[0] == 2 && g_fg_ids.accepted[1] == 1);
+    g_refresh_ns = 8437500;
     reset(); submit_error = -1; exercise();
     assert(submitted == 1 && !presented && unlocked == 1 && !g_grid_presents && !dm_present_ns);
     reset(); hung = 1; exercise();

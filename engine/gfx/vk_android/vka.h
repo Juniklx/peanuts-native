@@ -313,9 +313,11 @@ int vka_fmt_of(int nvn_format, vka_fmt *f);         // 0 = no Vulkan format (log
 // An image's memory (vka_imgmem.c): space in a shared block (blk, at off, units of 256 bytes) or a dedicated allocation (blk NULL, off 0); size = its memory requirements' size
 // z: zero-shared memory (vka_imem_bind_zero; dm is the shared allocation, freed with its last image)
 // fam: a family allocation (vka_imem_bind_fam; dm is shared by an image family, freed with its last image)
-typedef struct { VkDeviceMemory dm; uint64_t off, size; void *blk; uint32_t units; uint32_t z : 1, fam : 1; } vka_imem;   // (z and fam share the word z had: the struct keeps its size)
+typedef struct { VkDeviceMemory dm; uint64_t off, size; void *blk; uint32_t units; uint32_t z : 1, fam : 1, rt28type : 6; } vka_imem;   // (z and fam share the word z had: the struct keeps its size)
 VkResult vka_imem_bind(VkImage img, uint32_t type, const VkMemoryRequirements *mr, vka_imem *m);   // allocated and bound, or the error with nothing allocated
-VkResult vka_imem_bind_zero(VkImage img, uint32_t type, const VkMemoryRequirements *mr, const void *key, uint32_t klen, vka_imem *m, int *fresh);   // bound to the zeroed allocation of its key (vka_zshare.h)
+VkResult vka_imem_bind_rt28(VkImage img, uint32_t type, const VkMemoryRequirements *mr, vka_imem *m);
+void vka_imem28_tick(uint64_t frame, int enabled, int pressure, uint64_t limit, uint64_t total);
+VkResult vka_imem_bind_zero(int reuse28, VkImage img, uint32_t type, const VkMemoryRequirements *mr, const void *key, uint32_t klen, vka_imem *m, int *fresh);   // bound to the zeroed allocation of its key (vka_zshare.h)
 VkResult vka_imem_bind_fam(VkImage img, uint32_t type, const VkMemoryRequirements *mr, uint64_t cap, const void *key, uint32_t klen, vka_imem *m, int *fresh, uint64_t *grew);   // bound to its image family's allocation (vka_imgfam.h); *grew: the bytes allocated
 int vka_imem_fam_use(const vka_imem *m, VkBuffer *zb, uint64_t *zn);   // an image family's image at its first use: VKIF_USE_* (vka_imgfam.h vkif_heap_use); ALL: zero *zn bytes of *zb, the allocation
 uint64_t vka_imem_zbytes(void); uint64_t vka_imem_zbytes_nolock(void);   // bytes of the zero-shared and image family allocations
@@ -331,6 +333,7 @@ typedef struct vka_img {
     int refs, inited, gpu_owned, cpu_dirty;
     int is_video;
     uint8_t gl_ahb;          // the image of a GL texture's AHardwareBuffer, imported (vka_tex.c img_create_gl, vka_gl.c): GL draws its content
+    uint8_t v95_atlas;       // FG-V25: UI mask slot + 1 in padding after gl_ahb, 0 = original
     uint64_t last_frame;
     uint64_t wr_last; uint32_t wr_run;   // the newest frame of a GPU write (0 = none) and its run of close written frames (vktl_gpu_wrote): whether the game draws it again (vktl_gpu_redrawn)
     uint64_t linger;         // the frame a GPU-drawn image's last texture object was finalized in, kept for one of the same storage and shape (vka_tex.c linger_*); 0 = not lingering
@@ -384,7 +387,7 @@ typedef struct vka_img {
     int live_ix; struct vka_img *mnext; uint64_t vep;
     // resolution scale (vka_resscale.inc): rsc: its VkImage is DM_RES_SCALE times the texture's size (w, h are the image's, d.width / d.height the texture's);
     // rs_no: it is not to be scaled (what it is, or its shape was denied): not asked again
-    uint8_t rsc, rs_no;
+    uint8_t rsc, rs_no, crash51_raster;   // Crash 4 scene tag in padding before rw_pend
     // region writes queued for it and not yet copied (vka_tex_sync.c gpb_tex_write_region; each holds a reference): it is not evicted meanwhile, and a pool drop
     // takes them back (rw_cancel_locked), since both give the image up whatever its reference count says
     uint32_t rw_pend;
@@ -421,6 +424,8 @@ extern vka_rs_stat vka_rs_st;
 extern _Atomic uint32_t vka_rs_sh[3];   // shaders made while the scale is on: all, with the fetch helper, with a pixel fetch or size query and no helper (vka_shader.c)
 extern pthread_mutex_t vka_rs_mu;       // a holder outside the recording thread reads a held image's size, scale and handle under it; a change of scale only tries it
 void vka_rs_init(void);
+int vka_crash49_window(const p_set_rt *rt);
+void vka_crash47_pair(const vka_img *color, const vka_img *depth);
 int vka_tex_rs_can(vka_img *im);                                  // im could be scaled now
 int vka_tex_rs_up(vka_img *im, VkCommandBuffer cb);               // 1 = scaled (now or already), 0 = not and not later, -1 = not this time; no render pass open in cb
 int vka_tex_rs_down(vka_img *im, VkCommandBuffer cb, int why);    // 1 = at 1x (now or already), 0 = it could not be made 1x now; no render pass open in cb
@@ -540,6 +545,7 @@ int vka_png_rgb(const char *path, const uint8_t *rgb, int w, int h);   // vka_ct
 const char *vka_ctl_dir(void);                                         // vka_ctl.c: the folder of DM_CTL's file
 int vka_swap_rb(void);
 
+VkImageView vka_ui40_select(int id,VkImageView original,uint64_t key,unsigned binding);
 VkImageView vka_tex_id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout);   // texture ID id as a view of shape dim (DMSH_VK_DIM_*); VK_NULL_HANDLE = none fits
 // (storage: 0 sampled, else VKA_VIEW_* of vka_wbfollow.h: VKA_VIEW_STORAGE a storage view the GPU writes, with VKA_VIEW_RO one the shader only reads)
 void vka_tex_id_desc(int id, char *b, size_t n);   // texture ID id described for a [RED] line
@@ -667,6 +673,7 @@ int vka_static(VkDeviceSize n, VkDeviceSize align, vka_span *out);   // host-vis
 #include "vka_gkey.h"   // vka_gkey: what a graphics pipeline is made from beyond its shaders and layout (Vulkan-free: the prewarm list's unit test reads it)
 typedef struct { VkPipelineLayout layout; VkDescriptorSetLayout set0; int push; uint32_t ndesc; } vka_layout;
 int vka_layout_of(vka_shader *const sh[VKA_NSTAGE], int compute, vka_layout *out);   // the set-0 layout of these stages' records with the pools' set 1
+void vka_pso_key_begin(void);
 VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k);
 VkPipeline vka_gfx_pipeline_now(vka_shader *const sh[VKA_NSTAGE], int why, long long count, uint32_t w, uint32_t h);   // the last lookup's pipeline made on the frame path when a background thread was to make it (DM_VK_PSO_ASYNC; vka_psosync.h)
 VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay);
@@ -730,6 +737,7 @@ void vka_rp_dfeed_stats(char *b, size_t n, double frames);   // depth feedback s
 void vka_rp_prep_clear(const p_set_rt *rt, int has_rt); // before a clear of these targets: a pass or pending clears of other targets end
 // A clear of a bound target: everything the clear outside a pass needs (vka_clear_outside, vka_exec.c), and the value for the attachment inside one
 typedef struct { int ci; vka_img *im; VkFormat fmt; VkImageAspectFlags asp; uint32_t lv, l0, nl; VkRect2D rc; int whole; VkClearValue out, in; } vka_pclear;
+void vka_crash50_clear(const p_set_rt *rt, const vka_pclear *pc, unsigned mask);
 void vka_clear_outside(const vka_pclear *c);         // the clear on the image, outside any pass, then a barrier
 // A clear of bound target c->ci (< 0: depth / stencil) into the render pass over those targets: an open one takes it as vkCmdClearAttachments; with none open it waits for
 // the next draw's pass (loadOp CLEAR), or is done outside when anything else comes first (vka_rp_end). 0 = not taken: the caller ends the pass and clears outside
@@ -828,6 +836,8 @@ void vka_fps_fg(int state, int mult);
 // and the output period for the window's frame rate (0 = frame generation off). Present thread only
 enum { VKA_FG_MAX = 3 };
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format,
-                 double acq_s, double game_wait_s, vka_img **gen, double *hold, double *out_period, uint64_t *wait_ns);   // wait_ns: its CPU wait for the frame's fence
+                 double acq_s, double game_wait_s, uint64_t source_ns, int prev_present_ok, vka_img **gen, vka_img **replacement, double *hold, double *out_period, uint64_t *wait_ns);   // PEANUTS(upstream-candidate): acq_s, game_wait_s
 uint64_t vka_refresh_ns(void);   // vka_present.c: the panel's refresh period in ns from display timing, 0 when not known (present thread)
+int vka_fg_request_capture(void);  // FG-V17: control thread queues one diagnostic capture
+uint64_t vka_fg_measured_refresh_ns(void);   // FG-V7: measured present grid period, 0 until measured (present thread)
 #include "vka_tf.h"   // NVN transform feedback (vka_tf.c)

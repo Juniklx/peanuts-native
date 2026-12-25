@@ -675,6 +675,73 @@ static const csimg_ent *csimg_of(const vka_shlib *L, const dmsh_vk_entry *e) {
 
 // A library module's words. With the mesh draws drawn through compute (V.memu, vka_memu.c), a pixel shader of per-primitive inputs is only ever drawn behind the generated
 // vertex shader: every module of it is made from its words with those inputs flat (vka_memu_fs_flat), so the variants and retypes made from them are too
+#include "vka_terrain33.h"
+static void r16_fragment_apply(const dmsh_vk_entry *e, uint32_t **words, size_t *bytes) {
+    if (!e || e->stage!=DMSH_VK_STAGE_FS || !*words) return;
+    t33_rule rule=terrain33_rule(e->key);
+    int lighting=!rule.group, rain=0;
+    if (lighting) {
+        rule=light34_rule(e->key);
+        if (!rule.group) { rule=rain38_rule(e->key); rain=1; }
+        if (!rule.group) return;
+        const char *env=getenv(rain ? "DM_VK_BOTW_RAIN_V38" : "DM_VK_BOTW_LIGHT_V34");
+        if (!env || strcmp(env,"1")) return;
+    } else {
+        const char *env=getenv("DM_VK_BOTW_TERRAIN_V33");
+        if (!env || env[0]<'1' || env[0]>'3' || env[1] || !(rule.group & (unsigned)(env[0]-'0'))) return;
+    }
+    VkFormatProperties props;
+    vk.vkGetPhysicalDeviceFormatProperties(V.pd,VK_FORMAT_R16_UNORM,&props);
+    if (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) return;
+    size_t n=0;
+    t33_report report;
+    int extra=!lighting && terrain42_key(e->key) && VKA_ENV("DM_VK_BOTW_TERRAIN_V42",1)==1;
+    uint32_t *patched=terrain33_transform(*words,*bytes/4,DMSH_VK_SET_DRAW,rule,&n,&report,extra);
+    if (extra) {
+        static _Atomic unsigned terrain42_logs;
+        if (atomic_fetch_add(&terrain42_logs,1)<32)
+            VLOG("FG-V42 terrain: fs=%016llx binding=%u op=%u words=%u operands=%#x coord=%u result=%u extended=%u sites=%u skipped=%u applied=%d",
+                 (unsigned long long)e->key,rule.binding,report.op,report.len,report.mask,
+                 report.coord,report.result,report.extended,report.sites,report.skipped,patched!=NULL);
+    }
+    if (patched) { free(*words); *words=patched; *bytes=n*4; }
+    static _Atomic unsigned logs, light_logs, rain_logs;
+    if (rain) {
+        if (atomic_fetch_add(&rain_logs,1)<32)
+            VLOG("FG-V38 rain: fs=%016llx side=%u binding=%u sites=%u skipped=%u fetches=%u applied=%d",
+                 (unsigned long long)e->key,rule.side,rule.binding,report.sites,report.skipped,report.fetches,patched!=NULL);
+    } else if (lighting) {
+        if (atomic_fetch_add(&light_logs,1)<32)
+            VLOG("FG-V34 light: fs=%016llx side=%u binding=%u sites=%u skipped=%u fetches=%u applied=%d",
+                 (unsigned long long)e->key,rule.side,rule.binding,report.sites,report.skipped,report.fetches,patched!=NULL);
+    } else if (atomic_fetch_add(&logs,1)<64)
+        VLOG("FG-V33 terrain: fs=%016llx group=%u binding=%u sites=%u skipped=%u fetches=%u applied=%d",
+             (unsigned long long)e->key,rule.group,rule.binding,report.sites,report.skipped,report.fetches,patched!=NULL);
+}
+
+static void terrain32_apply(const dmsh_vk_entry *e, uint32_t **words, size_t *bytes) {
+    if (!e || e->stage!=DMSH_VK_STAGE_VS || !*words) return;
+    unsigned mask=terrain32_mask(e->key);
+    if (!mask) return;
+    const char *env=getenv("DM_VK_BOTW_TERRAIN_V32");
+    if (!env || env[0]<'1' || env[0]>'3' || env[1]) return;
+    mask &= (unsigned)(env[0]-'0');
+    const VkFormat formats[2]={VK_FORMAT_R16_UNORM,VK_FORMAT_R16G16B16A16_UNORM};
+    for (unsigned i=0;i<2;i++) if (mask & (1u<<i)) {
+        VkFormatProperties props;
+        vk.vkGetPhysicalDeviceFormatProperties(V.pd,formats[i],&props);
+        if (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) mask &= ~(1u<<i);
+    }
+    if (!mask) return;
+    size_t n=0;
+    terrain32_result result;
+    uint32_t *patched=terrain32_patch(*words,*bytes/4,DMSH_VK_SET_DRAW,mask,&n,&result);
+    if (patched) { free(*words); *words=patched; *bytes=n*4; }
+    static _Atomic unsigned reports;
+    if (atomic_fetch_add(&reports,1)<64)
+        VLOG("FG-V32 terrain: vs=%016llx mask=%u r16=%u rgba16=%u skipped=%u applied=%d",
+             (unsigned long long)e->key,mask,result.sites[0],result.sites[1],result.skipped,patched!=NULL);
+}
 static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
     uint32_t *w = vka_shlib_spirv(L, m, nb, err, errn);
     const tp_ent *tp = w ? tabpool_of(L, e) : NULL;   // its arrays over tables of handles read through the pool (above)
@@ -715,6 +782,8 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
         if (o) { free(w); w = o; *nb = on * 4; }
         else if (e2[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: per-primitive inputs not made flat (%s): its pipelines are refused", (unsigned long long)e->key, e2); }
     }
+    terrain32_apply(e,&w,nb);
+    r16_fragment_apply(e,&w,nb);
     return w;
 }
 int vka_shader_centroid_loc(uint64_t key) {

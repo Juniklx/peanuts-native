@@ -165,8 +165,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         panel.onOpen = this::releaseGameInput;
         // The layout editor needs the whole screen: the panel closes, and Paused (over the controls: its first tap would continue the game) hides while it is open;
         // the game stays paused
-        controls.onEditStart = () -> { panel.close(); InGamePanel.closeOne(); pausedView.setVisibility(View.GONE); };
-        controls.onEditEnd = () -> { if (paused) pausedView.setVisibility(View.VISIBLE); };
+        controls.onEditStart = () -> {
+            panel.close(); InGamePanel.closeOne(); pausedView.setVisibility(View.GONE);
+            if (fgCaptureButton != null) fgCaptureButton.setVisibility(View.GONE);
+        };
+        controls.onEditEnd = () -> {
+            if (paused) pausedView.setVisibility(View.VISIBLE);
+            if (fgCaptureButton != null) fgCaptureButton.setVisibility(View.VISIBLE);
+        };
         // The panel's handle: an invisible strip along the right edge, from a sixth to a half of the way down (over the HUD rather than the controls), that opens the panel
         // on a swipe in from the edge (a tap goes nowhere: a stray touch near the edge does not open it). Under gesture navigation the system's own Back swipe from that
         // edge opens it too (onBackPressed). The one-time hint (panelHint) says so; TalkBack reads it as a button
@@ -259,6 +265,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         fpsBlock.inset(0, b[1], b[0]);
         margins(tag, a[0], a[1], 0);
         margins(fps, 0, b[1], b[0]);
+        if (fgCaptureButton != null)
+            margins(fgCaptureButton, 0, 0, Math.max(cr, Math.round(28 * getResources().getDisplayMetrics().density)));
         int[] c = OverlayInset.topLeft(bl == null ? 0 : bl.getRadius(), cl, 0);   // the log block, bottom left: sideways by the corner, up by the same as a top one down
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
         if (lp.leftMargin != c[0] || lp.bottomMargin != c[1]) { lp.leftMargin = c[0]; lp.bottomMargin = c[1]; overlay.requestLayout(); }
@@ -709,6 +717,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (p != null && p.usesFpsModeTarget()) Native.fpsCapSet(p.fpsModeTarget(onScreen(v)));   // the native engine mode with the live cap
     }
     private String settingsEnv(String id, Pack pack, List<String> env) {   // pass the pack build for FPSLocker selection
+        if (Fg45Defaults.eligible(id)) {
+            boolean shared = Prefs.sharedOptimizations(this, id);
+            Fg45Defaults.add(id, shared, env);
+            android.util.Log.i("nxlaunch", "FG-V45 shared defaults " + id + " enabled=" + shared);
+        }
+        BotwDefaults.add(id, env); // FG-V20.2: title-specific defaults before settings and overrides
         // Game resolution: the game's own setting, else the main screen's: the window size the host gives the game (window_fn), or the graphics scale and operation
         // mode that give that size (graphics_scale rows), as its profile says (Profile.resolutionEnv); nothing for a game with neither
         Profile prof = Profile.of(id);
@@ -1113,6 +1127,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             } catch (java.io.FileNotFoundException e) {   // an APK built without fontTools: the host's [YELLOW] line says so
             } catch (IOException e) { unknownNotes.add("[nxlaunch] the button-icon font is not placed (" + e.getMessage() + "): button icons in game text draw as '?'"); }
             env.addAll(dev.peanuts.build.GameEnv.own(this, true));   // the Miis, the users' pictures, the firmware's fonts and MiiModel (OwnEnv); a line of the player's comes later and wins
+            BotwDefaults.firmware(id, getFilesDir(), env);
             String gpuNote = settingsEnv(id, pack, env);   // pass the pack build for FPSLocker selection
             cheatsMerged = false;   // decided anew at each start (this screen's object may start a game again)
             File modHome = dev.peanuts.build.NspDirect.gameHome(game);   // mods beside direct/, .nup, or inside folder dump
@@ -1195,6 +1210,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             int picSize = PictureFit.SIZE_MAX;
             float picAspect = 16f / 9f;
             String ctl = null;
+            runFgCapturePad = false;
             for (String kv : env) {   // the last line wins, as for the host
                 if (kv.startsWith("DM_OVERLAY=")) overlayEnv = !kv.substring(11).trim().equals("0");
                 if (kv.startsWith("DM_VK_STRETCH=")) stretch = envOn(kv.substring(14));
@@ -1204,6 +1220,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                     try { if (wh.length == 2 && Integer.parseInt(wh[0]) > 0 && Integer.parseInt(wh[1]) > 0) picAspect = Integer.parseInt(wh[0]) / (float) Integer.parseInt(wh[1]); } catch (NumberFormatException e) { /* the present ignores it too */ }
                 }
                 if (kv.startsWith("DM_CTL=")) ctl = kv.substring(7).trim();
+                if (kv.startsWith("DM_LSFG_CAPTURE_PAD=")) runFgCapturePad = envOn(kv.substring("DM_LSFG_CAPTURE_PAD=".length()));
                 if (kv.startsWith("DM_TEST_CRASH=")) testCrash = kv.substring(14).trim();
             }
             runCtl = ctl == null || ctl.isEmpty() ? null : ctl;
@@ -1240,6 +1257,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (unsignedKit != null) Native.note(unsignedKit);
             if (readinessEnv > 0) Native.note("[nxlaunch] readiness check: ran with the game's " + readinessEnv + " environment lines (all but the paths), set before the GPU driver's first device");
             for (String n : unknownNotes) Native.note(n);
+            if (BotwDefaults.applies(id)) Native.note("[nxlaunch] FG-V20.2 BOTW native profile: legacy UI, atlas 2x and stable FG optimizations enabled by default; explicit settings/overrides take priority");
             for (String n : quietNotes) Native.note(n);
             { String t = dev.peanuts.smooth.DevView.startToast(this, unknownNotes); if (t != null) android.widget.Toast.makeText(this, t.replace("[RED] ", ""), android.widget.Toast.LENGTH_LONG).show(); }   // Developer view off: a switch nothing reads goes to the log only
             if (!refused.isEmpty()) {
@@ -1275,6 +1293,53 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static int runPictureSize = PictureFit.SIZE_MAX;
     /** The run's live control file (DM_CTL), null when an env line turned it off: the in-game panel's changes then apply at the next start */
     private static String runCtl;
+    private static boolean runFgCapturePad;
+    private final FgCaptureChord fgCaptureChord = new FgCaptureChord();
+    // Independent of the virtual gamepad. The diagnostic button is above TouchControls but
+    // below menus, pause and loading covers, and never drawn into the captured Vulkan images.
+    private View fgCaptureButton;
+    private void attachFgCaptureButton() {
+        if (!runFgCapturePad || !live() || fgCaptureButton != null || dev.peanuts.build.ShaderCapture.active(this)) return;
+        float dp = getResources().getDisplayMetrics().density;
+        int size = Math.round(48 * dp), pad = Math.round(11 * dp);
+        android.widget.ImageButton camera = new android.widget.ImageButton(this);
+        camera.setContentDescription("Capturar diagnóstico LSFG");
+        camera.setImageResource(android.R.drawable.ic_menu_camera);
+        camera.setColorFilter(Color.WHITE);
+        camera.setPadding(pad, pad, pad, pad);
+        android.graphics.drawable.GradientDrawable disc = new android.graphics.drawable.GradientDrawable();
+        disc.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        disc.setColor(0x990d1721);
+        disc.setStroke(Math.max(1, Math.round(dp)), 0x99ffffff);
+        camera.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x66ffffff), disc, null));
+        camera.setOnClickListener(v -> {
+            if (!resumedNow || stopped || paused || controls.editing() || panel.isOpen() || prewarmCover != null) return;
+            requestFgCapture();
+        });
+        camera.setFocusable(false);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size, Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        lp.rightMargin = Math.round(28 * dp);   // clear of the 20 dp edge swipe
+        fgCaptureButton = camera;
+        rootView.addView(camera, rootView.indexOfChild(controls) + 1, lp);
+        camera.requestApplyInsets();
+    }
+
+    private void requestFgCapture() {
+        if (!runFgCapturePad || !live()) return;
+        if (Native.frameGenEnabled() <= 0) {
+            Toast.makeText(this, "Ative o Frame Generation para capturar", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try (java.io.FileWriter w = new java.io.FileWriter(runCtl, true)) {
+            w.write("fgcapture\n");
+        } catch (IOException e) {
+            Native.note("[RED] FG-V18 capture request: " + e.getMessage());
+            Toast.makeText(this, "Falha ao solicitar captura LSFG", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Captura LSFG solicitada", Toast.LENGTH_SHORT).show();
+    }
     /** A numeric switch's value as the host reads it: a number other than 0 is on */
     static boolean envOn(String v) { return envNum(v) != 0; }
     static double envNum(String v) { try { return Double.parseDouble(v.trim()); } catch (NumberFormatException e) { return 0; } }
@@ -1674,6 +1739,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     // ---- The host's side of the Activity: input devices, audio focus and route, motion, lifecycle ----
     private void hostSetup() {
+        attachFgCaptureButton();
         presentationDeadlineUpdate();   // publish the initial display deadline once the host is ready
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(this, ui);
@@ -1895,6 +1961,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
      * while the panel takes the controller (their releases go to the panel)
      */
     private void releaseGameInput() {
+        fgCaptureChord.clear();
         if (controls != null) controls.releaseTimed();
         if (!input) return;
         for (Map.Entry<Integer, HashSet<Integer>> d : gameKeys.entrySet()) for (int k : d.getValue()) Native.key(d.getKey(), k, false);
@@ -2025,6 +2092,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         Native.deviceSetup(id, s.map, s.dzLeft, s.dzRight, s.rangeLeft, s.rangeRight, s.invert());
     }
     @Override protected void onPause() {
+        fgCaptureChord.clear();
         runningDisplayMode.clear(this);   // a background activity keeps no display request
         resumedNow = false;
         if (usbPads != null) usbPads.focus(false);   // another app is in front, also when a dialog had the focus
@@ -2095,6 +2163,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         deviceAxes.remove(id);
     }
     @Override public void onInputDeviceRemoved(int id) {
+        fgCaptureChord.remove(id);
         Native.deviceRemoved(id); deviceAxes.remove(id);
         if (padMotion != null) padMotion.detach(id);
         if (order != null) order.removed(id);
@@ -2142,6 +2211,18 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (gamepad(e.getSource()) && panelKeys.contains(k)) { if (up) panelKeys.remove(k); return true; }
         if (paused && gamepad(e.getSource())) {   // paused: A or Start continues; no pad key reaches the game
             if (e.getAction() == KeyEvent.ACTION_UP && (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_A || e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_START)) unpause();
+            return true;
+        }
+        // FG-V18 diagnostic mode reserves both stick clicks BEFORE Native.key.
+        // No crouch/scope events can leak from the first half of the chord.
+        if (runFgCapturePad && live() && input && gamepad(e.getSource())
+                && e.getDevice() != null && !e.getDevice().isVirtual()
+                && (down || up) && (k == KeyEvent.KEYCODE_BUTTON_THUMBL || k == KeyEvent.KEYCODE_BUTTON_THUMBR)) {
+            if (order.plays(e.getDeviceId()) || down && padKey(k) && order.active(pad(e.getDevice()))) {
+                if (fgCaptureChord.event(e.getDeviceId(), k == KeyEvent.KEYCODE_BUTTON_THUMBL ? 1 : 2,
+                        down, e.getRepeatCount())) requestFgCapture();
+                padConnected(e.getDeviceId());
+            }
             return true;
         }
         // Back from the phone and keyboard keys stay with the launcher: the host takes only pad buttons

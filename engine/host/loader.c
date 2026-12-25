@@ -312,6 +312,19 @@ static void install_fps_state(module_t *m) {
     dm_fps_state = m->base + m->fps_state_off; g_fps_mod = m->name;
 }
 
+#include "botw_fixed30.h"
+static void botw30_load(module_t *m, size_t bytes) {
+    if (!PLAT_ANDROID || !botw30_requested(m->name,m->build_id,getenv("DM_BOTW_FIXED_V30"),getenv("DM_RES_SCALE"))) return;
+    size_t pos = m->patch_off > 0 && m->fps_state_off ?
+        botw30_fix(m->base,bytes,m->text_end,m->patch_off,m->fps_state_off) : 0;
+    if (!pos) {
+        LOG("[RED] FG-V30: unrecognized BOTW scale stubs; unchanged, full resolution lock unavailable");
+        return;
+    }
+    plat_icache_invalidate(m->base+pos,68);
+    LOG("FG-V30: BOTW fixed scene enabled (default 100%%, DM_RENDER_SCALE overrides); DM_RES_SCALE=%s",getenv("DM_RES_SCALE"));
+}
+
 // The settings in the state page, written when the game starts (main.c, after host loading): on iOS the loading runs at app launch, before the launcher has set DM_FPS_TARGET and
 // DM_RENDER_SCALE (Launcher.swift), and nothing reads the page before the game runs
 __attribute__((weak)) void dm_fps_step_fold(void) {}   // hle_fpslock.c; tests that link the loader alone have no limiter
@@ -330,7 +343,7 @@ void dm_fps_state_apply(void) {
     if (PLAT_ANDROID && t && es && !strcmp(es, "1")) {
         __atomic_store_n((uint32_t *)(dm_fps_state + 0x3c), 1, __ATOMIC_RELAXED);
     }
-    // Render scale of the 3D views (the stubs at Tears of the Kingdom's main+0xd5cc0, Breath of the Wild's main+0x1266880): 1.0 keeps the game's own size and dynamic resolution;
+    // Render scale of the 3D views (the stubs at Tears of the Kingdom's main+0xd5cc0, Breath of the Wild's main+0x1266880): 1.0 keeps dynamic resolution unless botw30_load enabled fixed scale;
     // another factor fixes the size at that fraction (DM_RENDER_SCALE, 0.5 to 1.0). Independent of the frame step: written at target 0 too
     const char *rs = getenv("DM_RENDER_SCALE"); float sc = 1.0f;
     if (rs) { char *end; sc = strtof(rs, &end); if (end == rs || *end || !(sc >= 0.5f && sc <= 1.0f)) { LOG("[RED] DM_RENDER_SCALE=%s: must be 0.5 to 1.0; keeping the game's size", rs); sc = 1.0f; } else LOG("%s: 3D views rendered at %.2f of the game's size (DM_RENDER_SCALE)", g_fps_mod, sc); }
@@ -933,6 +946,7 @@ static void map_image(module_t *m, const char *dir) {
         m->base = a + pre;
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
         free(raw); install_key_page(m); window_apply(m); fiber_pac_apply(m); pac_patch_text(m); option_apply_patches(m); fpslocker_apply_plan(m);
+        botw30_load(m, sz);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
         if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
@@ -945,6 +959,7 @@ static void map_image(module_t *m, const char *dir) {
     m->base = module_mmap(m->name, m->size, m->nro);   // module arena (see above)
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
     memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); fiber_pac_apply(m); pac_patch_text(m); option_apply_patches(m); fpslocker_apply_plan(m);
+    botw30_load(m, sz);
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;

@@ -1,5 +1,166 @@
 // The texture and sampler pools as descriptor tables: registration, the per-draw ID lookups and their memo, views, samplers, pool reads (DM_VK_POOL_FB)
 #include "vka_tex_int.h"
+#include "vka_bc4_r8_v95.h"
+#include "vka_mask2x_v96.h"
+#include "vka_ui39.h"
+#include "vka_ui40.h"
+// Four immutable content-keyed comparison images at most. Keep them alive
+// for process lifetime, since recorded descriptors may still refer to them.
+// V100: same BC4 coverage decoder, with explicit block-aligned dimensions.
+static void v100_bc4_atlas(const uint8_t *src,uint8_t *dst,unsigned w,unsigned h) {
+    for(unsigned y=0;y<h;y+=4) for(unsigned x=0;x<w;x+=4) {
+        v95_bc4_block(src,dst+(size_t)y*w+x,w); src+=8;
+    }
+}
+static uint64_t v95_content_hash(const uint8_t *p,size_t n) {
+    uint64_t h=UINT64_C(14695981039346656037);
+    for(size_t i=0;i<n;i++) h=(h^p[i])*UINT64_C(1099511628211);
+    return h;
+}
+#define V95_SLOTS 4
+// Separate slot and byte budgets. Immutable images stay valid for recorded draws.
+#include "vka_ui43.h"
+#define UI40_SLOTS (UI43_MASK_SLOTS+UI43_COLOR_SLOTS)
+static uint64_t g_ui43_color_bytes;
+static void ui43_miss(int color,int budget) {
+    static unsigned missed[2][2];
+    unsigned count=++missed[color][budget];
+    if(!(count&(count-1))) VLOG("FG-V43 UI: %s %s fallback uploads=%u",
+        color?"color":"mask",budget?"budget":"slots",count);
+}
+_Static_assert(V95_SLOTS+UI40_SLOTS<=UINT8_MAX,"UI slot overflow");
+static uint64_t g_ui40_bytes;
+static struct { VkImageView view[2]; VkComponentMapping map[2]; } g_ui40[UI40_SLOTS];
+static struct { VkImage image; VkImageView view; vka_imem mem; uint64_t hash; VkFormat original;
+    uint8_t *source; unsigned scale, width; _Atomic unsigned selected; } g_v95[V95_SLOTS+UI40_SLOTS];
+static uint64_t g_v95_bytes;
+static void v95_atlas_try(vka_img *im,const tex_t *t,VkCommandBuffer cb,unsigned scale,int mode39) {
+    const int small=im->h!=1024;
+    const int bc4=t->d.format==0x49;
+    const int color=ui43_color(t->d.format,im->w,im->h);
+    const int bigger=small && (VKA_ENV("DM_VK_BOTW_UI_V43",0)&1);
+    if((!small && !VKA_ENV("DM_VK_BC4_R8_V95",0)) || !cb || !t->mem ||
+       im->mode!=ST_FILL || im->track || im->gpu_owned || im->vpool || im->rs ||
+       im->vtrack || im->gl_ahb || im->lvk || im->depth!=1 ||
+       im->rsc || im->par || im->nkids || im->base || im->is_video ||
+       (!small && (im->w!=512 && !(im->w==256 && VKA_ENV("DM_VK_UI_ATLAS_SECONDARY_V100",0)))) ||
+       im->levels!=1 || im->layers!=1 || im->samples!=1 ||
+       (!small && !bc4) || im->f.vk!=(color ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK : bc4 ? VK_FORMAT_BC4_UNORM_BLOCK : VK_FORMAT_R8_UNORM) ||
+       (small && (t->d.width!=im->w || t->d.height!=im->h || t->d.levels!=1 || t->d.depth!=1)) ||
+       t->d.target!=NVN_TEXTURE_TARGET_2D || t->d.flags!=0x4 ||
+       VKA_ENV("DM_VK_POOL_SLOT_BIND",0)) return;
+    const unsigned width=im->w;
+    const size_t PIX=(size_t)width*im->h, RAW=color ? ui43_pitch(width)*((im->h+3)/4) : bc4 ? PIX/2 : PIX;
+    unsigned begin=color ? V95_SLOTS+UI43_MASK_SLOTS : small ? V95_SLOTS : 0;
+    unsigned end=begin+(color ? UI43_COLOR_SLOTS : small ? (bigger ? UI43_MASK_SLOTS : 96u) : V95_SLOTS);
+    uint64_t *used=color ? &g_ui43_color_bytes : small ? &g_ui40_bytes : &g_v95_bytes;
+    unsigned aw=width*scale, ah=im->h*scale;
+    size_t pixels=(size_t)aw*ah;
+    uint8_t *raw=malloc(RAW);
+    if(!raw) return;
+    if(nvn_deswizzle(&t->d,0,0,t->mem,raw,color ? ui43_pitch(width) : bc4 ? width*2 : width)) { free(raw); return; }
+    uint64_t hash=v95_content_hash(raw,RAW);
+    unsigned idx=end;
+    for(unsigned i=begin;i<end;i++) {
+        if(g_v95[i].image && g_v95[i].original==im->f.vk && g_v95[i].scale==scale && g_v95[i].width==width && g_v95[i].hash==hash && !memcmp(g_v95[i].source,raw,RAW)) {
+            im->v95_atlas=(uint8_t)(i+1); free(raw);
+            atomic_fetch_add_explicit(&g_tgen,1,memory_order_release); return;
+        }
+        if(!g_v95[i].image && idx==end) idx=i;
+    }
+    if(idx==end) { if(small) ui43_miss(color,0); free(raw); return; }
+    VkFormat fmt=color ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8_UNORM;
+    VkFormatFeatureFlags ff=feats(fmt);
+    if(!(ff&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) || !(ff&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) { free(raw); return; }
+    VkImageCreateInfo ci={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,.imageType=VK_IMAGE_TYPE_2D,
+        .format=fmt,.extent={aw,ah,1},.mipLevels=1,.arrayLayers=1,.samples=VK_SAMPLE_COUNT_1_BIT,
+        .tiling=VK_IMAGE_TILING_OPTIMAL,.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,
+        .initialLayout=VK_IMAGE_LAYOUT_UNDEFINED};
+    VkImage image=VK_NULL_HANDLE;
+    if(vk.vkCreateImage(V.dev,&ci,NULL,&image)) { free(raw); return; }
+    VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev,image,&mr);
+    uint32_t mt=vka_mem_type(mr.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0);
+    const uint64_t cap=small ? ((color || bigger ? 16u : 8u)<<20) : mode39 ? (16u<<20) : scale==2 ? (8u<<20) : (4u<<20);
+    if(mt==UINT32_MAX || *used>cap || mr.size>cap-*used ||
+       (g_img_lim && (g_img_bytes+vka_imem_zbytes()>=g_img_lim || mr.size>g_img_lim-g_img_bytes-vka_imem_zbytes())) ||
+       vka_imem_bind(image,mt,&mr,&g_v95[idx].mem)) {
+        if(small && (*used>cap || mr.size>cap-*used)) ui43_miss(color,1);
+        vk.vkDestroyImage(V.dev,image,NULL); free(raw); return;
+    }
+    // The observed BOTW binding is a 2D array (one layer) with RGB=ONE,
+    // alpha=R. Preserve that swizzle, never sRGB-decode a coverage mask.
+    VkImageViewCreateInfo vi={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image=image,.viewType=VK_IMAGE_VIEW_TYPE_2D_ARRAY,.format=fmt,
+        .components={VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_ONE,VK_COMPONENT_SWIZZLE_R},
+        .subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+    VkImageView view=VK_NULL_HANDLE;
+    if(!small && vk.vkCreateImageView(V.dev,&vi,NULL,&view)) goto fail;
+    vka_span span;
+    if(color) {
+        uint8_t *work=malloc(PIX*10u);
+        if(!work) goto fail;
+        if(!vka_scratch(pixels*4u,16,&span)) { free(work); goto fail; }
+        ui43_scale(raw,work,(uint8_t *)span.ptr,width);
+        free(work);
+    } else if(scale==4) {
+        uint8_t *work=malloc(PIX*6u);
+        if(!work) goto fail;
+        if(!vka_scratch(pixels,16,&span)) { free(work); goto fail; }
+        if(bc4) v100_bc4_atlas(raw,work,width,im->h);
+        ui39_mask4x(bc4 ? work : raw,work+PIX,(uint8_t *)span.ptr,width,im->h,mode39==2);
+        free(work);
+        if(!small) VLOG("FG-V39 UI: reconstructed %ux1024 -> %ux%u, detail=%d",width,aw,ah,mode39==2);
+    } else if(scale==2) {
+        uint8_t *work=malloc(PIX*3u);
+        if(!work) goto fail;
+        if(!vka_scratch(pixels,16,&span)) { free(work); goto fail; }
+        if(width==512) {
+            v95_bc4_atlas(raw,work);
+            v96_mask2x(work,work+PIX,(uint8_t *)span.ptr,512,1024);
+        } else {
+            v100_bc4_atlas(raw,work,width,1024);
+            v96_mask2x(work,work+PIX,(uint8_t *)span.ptr,width,1024);
+        }
+        free(work);
+    } else {
+        if(!vka_scratch(PIX,16,&span)) goto fail;
+        if(width==512) v95_bc4_atlas(raw,(uint8_t *)span.ptr);
+        else v100_bc4_atlas(raw,(uint8_t *)span.ptr,width,1024);
+    }
+    vka_img_barrier(cb,image,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL);
+    VkBufferImageCopy cp={span.off,aw,ah,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{aw,ah,1}};
+    vk.vkCmdCopyBufferToImage(cb,span.buf,image,VK_IMAGE_LAYOUT_GENERAL,1,&cp);
+    vka_barrier(cb);
+    g_v95[idx].image=image; g_v95[idx].view=view; g_v95[idx].hash=hash; g_v95[idx].source=raw; g_v95[idx].scale=scale; g_v95[idx].width=width;
+    g_v95[idx].original=im->f.vk; *used+=mr.size; g_img_bytes+=mr.size; vka_mem_grew(mr.size);
+    im->v95_atlas=(uint8_t)(idx+1); atomic_fetch_add_explicit(&g_tgen,1,memory_order_release);
+    if(!small) VLOG("V100 BC4 R8: decoded serial %llu hash %016llx %ux1024 -> %ux%u (%llu bytes allocated)",
+         (unsigned long long)im->serial,(unsigned long long)hash,width,aw,ah,(unsigned long long)mr.size);
+    return;
+fail:
+    if(view) vk.vkDestroyImageView(V.dev,view,NULL);
+    vk.vkDestroyImage(V.dev,image,NULL); vka_imem_free(&g_v95[idx].mem); free(raw);
+}
+void v95_atlas_match(vka_img *im,const tex_t *t,VkCommandBuffer cb) {
+    if(ui43_color(t->d.format,im->w,im->h) && (VKA_ENV("DM_VK_BOTW_UI_V43",0)&2) &&
+       VKA_ENV("DM_VK_BOTW_UI_V40",0)==1) {
+        v95_atlas_try(im,t,cb,2,0);
+        return;
+    }
+    if(ui40_size(t->d.format,im->w,im->h) && VKA_ENV("DM_VK_BOTW_UI_V40",0)==1) {
+        v95_atlas_try(im,t,cb,4,2);
+        return;
+    }
+    if((im->w!=512 && im->w!=256) || im->h!=1024 || im->f.vk!=VK_FORMAT_BC4_UNORM_BLOCK) return;
+    unsigned base=VKA_ENV("DM_VK_UI_ATLAS_2X_V96",0)?2:1;
+    int mode=base==2 ? VKA_ENV("DM_VK_BOTW_UI_V39",0) : 0;
+    if(mode!=1 && mode!=2) mode=0;
+    if(mode) {
+        v95_atlas_try(im,t,cb,4,mode);
+        if(im->v95_atlas) return;
+    }
+    v95_atlas_try(im,t,cb,base,mode);
+}
 treg_ent *g_tpage[TREG_PAGES]; unsigned g_torigin[TREG_PAGES]; int g_ntreg;   // the texture registry (vka_treg.h)
 // Remakes of images with a view format their list lacks, pending until a draw outside a pass (img_relist, below). Under g_tmu
 static vkrl g_rl;
@@ -455,6 +616,21 @@ static VkImageView view_of(const treg_ent *e, vka_img *im, int vt_want, int stor
     } else if (vt == VK_IMAGE_VIEW_TYPE_1D || vt == VK_IMAGE_VIEW_TYPE_2D) na = 1;
     else if (vt == VK_IMAGE_VIEW_TYPE_3D) { a0 = 0; na = 1; }
     VkImageAspectFlags asp = im->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : e->t.stencil || (v && v->set_dsmode && v->dsmode) ? VK_IMAGE_ASPECT_STENCIL_BIT : im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT;
+    if(im->v95_atlas && im->v95_atlas<=V95_SLOTS && !im->gpu_owned && !im->rsc && !im->cpu_dirty &&
+       !im->track && !im->vtrack && !im->par && !im->nkids && !im->is_video &&
+       im->mode==ST_FILL && !strict && !VKA_ENV("DM_VK_POOL_SLOT_BIND",0) &&
+       !storage && !e->img && !ovr && vt_want>=0 && vt==VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
+       l0==0 && nl==1 && a0==0 && na==1 && f.view==VK_FORMAT_BC4_UNORM_BLOCK &&
+       m.r==VK_COMPONENT_SWIZZLE_ONE && m.g==VK_COMPONENT_SWIZZLE_ONE &&
+       m.b==VK_COMPONENT_SWIZZLE_ONE && m.a==VK_COMPONENT_SWIZZLE_R) {
+        unsigned idx=im->v95_atlas-1;
+        if(g_v95[idx].view) {
+            if(!atomic_exchange_explicit(&g_v95[idx].selected,1,memory_order_relaxed))
+                VLOG("V100 BC4 R8: selected sampled array view serial %llu %ux1024 -> %ux%u (139 -> 9, ONE ONE ONE R)",(unsigned long long)im->serial,g_v95[idx].width,g_v95[idx].width*g_v95[idx].scale,1024*g_v95[idx].scale);
+            if(actual) *actual=VK_FORMAT_R8_UNORM;
+            return g_v95[idx].view;
+        }
+    }
     return image_view(im, ovr ? ovr : e->img || storage ? f.vk : f.view, vt, asp, l0, nl, a0, na, storage ? NULL : &m, strict, actual);
 }
 
@@ -501,6 +677,8 @@ static int img_storage_upgrade(vka_img *im, VkCommandBuffer cb, VkFormat need) {
     // a scaled render target bound as a shader image: the shader writes it in the texture's pixels, so it is made 1x first (vka_resscale.inc; its caller, id_view, holds
     // it once). Not inside an open pass (vka_tex_id_storage_pending ends it for a scaled image), and when it cannot be done now the binding reads as unbound this once
     if (im->rsc && (!cb || (cb == vka_rp_cb() && vka_rp_is_open()) || rs_set_locked(im, cb, 0, RS_WHY_STORAGE, 1) <= 0)) { vka_rs_st.skip++; return 0; }
+    if (im->crash51_raster && (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) &&
+        (!need || img_lists(im, need))) return 1;
     // - im->rb_holds: a texture readback's hold (vka_readback.inc) took the VkImage handle under the table lock and reads nothing of im unlocked, so it does
     // not stand in the way: the swap below keeps the old VkImage alive while any hold stands (zold), which is all the readback's recorded copy needs. Before, a
     // compute pass's first storage binding of an image a companion was reading was dropped for that pass
@@ -1040,6 +1218,71 @@ static void csa_free(void *arg) {
     if (e->m.dm) vka_imem_free(&e->m);
     free(e);
 }
+// FG-V36. Slots 0-2 for the shrine, 3-5 for FG-V37 terrain.
+// Keep one image per binding. Retire resized images like the compute alias cache.
+typedef struct {
+    csa_res *res;
+    uint32_t w, h;
+    VkFormat fmt;
+    VkComponentMapping map;
+} shrine36_slot;
+static shrine36_slot g_shrine36_slots[6];
+VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkFormat *actual);
+VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkFormat *actual) {
+    if (slot >= 6 || id <= 0) return VK_NULL_HANDLE;
+    pthread_mutex_lock(&g_tmu);
+    treg_ent e = *treg_lookup(id);
+    pthread_mutex_unlock(&g_tmu);
+    static const unsigned formats[] = {0x38, 0x25, 0x3f};
+    if (!e.t.serial || e.img || (e.has_v && (e.v.set_target || e.v.set_layers || e.v.set_levels || e.v.set_format)) || e.t.d.target != NVN_TEXTURE_TARGET_2D ||
+        (slot < 3 && e.t.d.format != formats[slot]) || treg_dead(id, &e)) return VK_NULL_HANDLE;
+    nvn_pool_use(1);
+    vka_img *im = vka_tex_get(&e.t, cb);
+    nvn_pool_use(0);
+    if (!im || !im->img || !im->inited || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+        im->levels != 1 || im->layers != 1 || im->samples > 1 || im->base || im->lvk ||
+        !(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+        return VK_NULL_HANDLE;
+    if (slot >= 3 && im->f.vk != (slot == 5 ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM))
+        return VK_NULL_HANDLE;
+    const VkFormat fmt = view_fmt(&e, im).view;
+    if ((fmt != im->f.vk && fmt != srgb_twin(im->f.vk)) ||
+        !(feats(fmt) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) || !(feats(fmt) & VK_FORMAT_FEATURE_TRANSFER_DST_BIT))
+        return VK_NULL_HANDLE;
+    VkComponentMapping map = {0};
+    if (e.has_v && e.v.set_swizzle) map = (VkComponentMapping){swz1(e.v.swz[0]), swz1(e.v.swz[1]), swz1(e.v.swz[2]), swz1(e.v.swz[3])};
+    else if (e.t.set_swz) map = (VkComponentMapping){swz1(e.t.swz & 7), swz1(e.t.swz >> 3 & 7),
+        swz1(e.t.swz >> 6 & 7), swz1(e.t.swz >> 9 & 7)};
+    const uint32_t w = im->w, h = im->h;
+    shrine36_slot *s = &g_shrine36_slots[slot];
+    if (!s->res || s->w != w || s->h != h || s->fmt != fmt || memcmp(&map, &s->map, sizeof map)) {
+        csa_res *n = calloc(1, sizeof *n);
+        if (!n) return VK_NULL_HANDLE;
+        VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+            .format = fmt, .extent = {w,h,1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+            .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+        VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &n->img);
+        VkMemoryRequirements mr = {0};
+        if (!r) vk.vkGetImageMemoryRequirements(V.dev, n->img, &mr);
+        uint32_t mt = !r ? vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0) : UINT32_MAX;
+        if (!r && mt == UINT32_MAX) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        if (!r) r = vka_imem_bind(n->img, mt, &mr, &n->m);
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = n->img,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fmt, .components = map,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+        if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, &n->view);
+        if (r) { csa_free(n); return VK_NULL_HANDLE; }
+        vka_img_barrier(cb, n->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        if (s->res) vka_after(vka_fence_last()+1, csa_free, s->res);
+        *s = (shrine36_slot){n,w,h,fmt,map};
+    }
+    VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},
+                      {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{w,h,1}};
+    vk.vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, s->res->img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    *actual = fmt;
+    return s->res->view;
+}
+//
 // Copies a read-only compute storage subresource into a cached scratch image when it aliases a written storage binding.
 VkImageView vka_tex_alias_copy(int id, VkCommandBuffer cb, uint8_t dim, uint32_t *used_slots, VkFormat *actual) {
     pthread_mutex_lock(&g_tmu);
@@ -1271,6 +1514,37 @@ void vka_tex_id_check(int id) {
     pthread_mutex_unlock(&g_tmu); nvn_pool_use(0);
 }
 // What texture ID id is, for a report: its texture, the registration's view and the image (or why there is none)
+// FG-V26: registered backing image only, not a reconstructed view. Do not
+// call vka_tex_get or rs_can_locked: both can change state during inspection.
+int vka_scale_meta26(int id, const vka_img *target, char *out, size_t cap);
+int vka_scale_meta26(int id, const vka_img *target, char *out, size_t cap) {
+    pthread_mutex_lock(&g_tmu);
+    const vka_img *im = target;
+    if (!target && id > 0) {
+        const treg_ent *te = treg_lookup(id);
+        smap_ent *m = te && te->t.serial ? map_get(te->t.serial) : NULL;
+        im = m ? m->im : NULL;
+    }
+    if (!im || (!target && !im->rsc && !im->gpu_owned && !im->rs_no && im->f.kind < 3)) {
+        pthread_mutex_unlock(&g_tmu); return 0;
+    }
+    const nvn_texdesc *d = &im->d;
+    int deny = vkrs_deny_find(&g_rs_deny, d->width, d->height, im->f.vk, d->flags);
+    const char *state = im->rsc ? "scaled" :
+        !vka_rs_on() ? "native" :
+        (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) ? "storage" :
+        (d->flags & NVN_TEXTURE_FLAGS_IMAGE) ? "image-flag" :
+        (d->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) ? "special" :
+        !rs_shape_ok(im) ? "shape" :
+        (im->mode != ST_ZERO || im->from_mem || im->track || im->vtrack || im->wt || im->is_video || im->rs || im->vpool || im->soft || im->base) ? "content" :
+        (deny >= 0 && g_rs_deny.e[deny].why < RS_WHY_N) ? g_rs_short[g_rs_deny.e[deny].why] :
+        im->rs_no ? "excluded" : "unscaled";
+    int len = snprintf(out, cap, "%llu\t%ux%u\t%ux%u\t%d\t%u\t%u\t%#x\t%s",
+        (unsigned long long)im->serial, (unsigned)d->width, (unsigned)d->height,
+        im->w, im->h, (int)im->f.vk, im->levels, im->layers, (unsigned)d->flags, state);
+    pthread_mutex_unlock(&g_tmu);
+    return len > 0 && (size_t)len < cap;
+}
 void vka_tex_id_desc(int id, char *b, size_t n) {
     pthread_mutex_lock(&g_tmu);
     const treg_ent *te = treg_lookup(id);
@@ -1284,6 +1558,49 @@ void vka_tex_id_desc(int id, char *b, size_t n) {
              im ? "made" : m ? "refused" : "not made", im ? im->w : 0, im ? im->h : 0, im ? im->depth : 0, im ? im->layers : 0, im ? im->usage : 0);
 }
 // DM_VK_TEX_PEEK (vka_draw.c): a texture ID and what it stands for, with the guest storage and the image, to tell which textures share an image
+// Match the actual resolved view, including component mapping. Never publish
+// the substitute into general texture or sampler lookup caches.
+VkImageView vka_ui40_select(int id,VkImageView original,uint64_t key,unsigned binding) {
+    if(VKA_ENV("DM_VK_BOTW_UI_V40",0)!=1 || VKA_ENV("DM_VK_POOL_SLOT_BIND",0)) return original;
+    pthread_mutex_lock(&g_tmu);
+    const treg_ent *e=treg_lookup(id);
+    smap_ent *sm=e && e->t.serial ? map_get(e->t.serial) : NULL;
+    vka_img *im=sm ? sm->im : NULL;
+    if(im && im->v95_atlas>V95_SLOTS && im->v95_atlas<=V95_SLOTS+UI40_SLOTS &&
+       !e->img && !im->gpu_owned && !im->cpu_dirty && !im->rsc && !im->track && !im->vtrack &&
+       !im->par && !im->nkids && !im->is_video && im->mode==ST_FILL && !in_fb(im)) {
+        unsigned i=im->v95_atlas-1, k=i-V95_SLOTS;
+        view_ent *v=im->views;
+        while(v && v->v!=original) v=v->next;
+        int color=k>=UI43_MASK_SLOTS;
+        VkFormat source=color ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : g_v95[i].original;
+        if(v && v->t==VK_IMAGE_VIEW_TYPE_2D && v->f==source && (!color || ui43_binding(key,binding)) &&
+           v->asp==VK_IMAGE_ASPECT_COLOR_BIT && !v->l0 && !v->a0 && v->nl==1 && v->na==1) {
+            for(unsigned j=0;j<2;j++) {
+                if(!g_ui40[k].view[j]) {
+                    VkImageViewCreateInfo vi={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                        .image=g_v95[i].image,.viewType=v->t,.format=color ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8_UNORM,
+                        .components=v->swz,.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+                    VkImageView out=VK_NULL_HANDLE;
+                    if(vk.vkCreateImageView(V.dev,&vi,NULL,&out)) break;
+                    g_ui40[k].map[j]=v->swz;
+                    g_ui40[k].view[j]=out;
+                    if(color) VLOG("FG-V43 UI: color selected %ux%u -> %ux%u slot %u",
+                         im->w,im->h,2u*im->w,2u*im->h,k-UI43_MASK_SLOTS);
+                    else VLOG("FG-V40 UI: selected %ux%u -> %ux%u format %u slot %u",
+                         im->w,im->h,4u*im->w,4u*im->h,(unsigned)v->f,k);
+                }
+                if(!memcmp(&g_ui40[k].map[j],&v->swz,sizeof v->swz)) {
+                    original=g_ui40[k].view[j];
+                    break;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_tmu);
+    return original;
+}
+
 void vka_tex_id_peek(int id, char *b, size_t n) {
     pthread_mutex_lock(&g_tmu);
     const treg_ent *te = treg_lookup(id);
@@ -1374,7 +1691,21 @@ VkSampler vka_samp_id_rec(int id, VkFormat fmt) {
         if (id >= g_nsres) { int n = g_nsreg; g_sres = realloc(g_sres, (size_t)n * sizeof *g_sres); memset(g_sres + g_nsres, 0, (size_t)(n - g_nsres) * sizeof *g_sres); g_nsres = n; }
         const samp_par *p = &g_sreg[id];   // sampler chosen by the view format
         unsigned required = fmt == VK_FORMAT_UNDEFINED ? 0 : vksf_required(p, V.minmax);
-        int nearest = required && !(feats(fmt) & required);
+        VkFormatFeatureFlags available = required ? feats(fmt) : 0;
+        int nearest = required && !(available & required);
+        if (nearest && VKA_ENV("DM_VK_SHARED_FILTER_LOG", 0)) {
+            // Protected by g_tmu. Report distinct format/feature pairs even on sampler reuse.
+            static struct { VkFormat fmt; unsigned required; } seen[16];
+            static unsigned count;
+            unsigned i = 0;
+            while (i < count && (seen[i].fmt != fmt || seen[i].required != required)) ++i;
+            if (i == count && count < 16) {
+                seen[count].fmt = fmt;
+                seen[count++].required = required;
+                VLOG("FG-V45 filter: VkFormat=%d requested=0x%x available=0x%x sampler=%d fallback=nearest",
+                     (int)fmt, required, (unsigned)available, id);
+            }
+        }
         if (!(s = g_sres[id][nearest])) {
             if (nearest) {
                 samp_par n = *p;

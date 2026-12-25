@@ -65,7 +65,7 @@ typedef struct { tex_t t; view_t v; uint8_t has_v, img; uint64_t pgen; } treg_en
 #pragma GCC visibility push(hidden)   // one library: the files reach each other's state directly, not through the GOT
 // vka_tex.c
 int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int self);   // vka_resscale.inc
-VkImage rs_rt_scratch(VkFormat f, uint32_t w, uint32_t h);   // vka_resscale.inc
+VkImage rs_rt_scratch(VkFormat f, uint32_t w, uint32_t h, uint32_t layers);   // vka_resscale.inc
 void rb_written_locked(vka_img *im);   // vka_readback.inc
 int dm_codec_is_video_mem(const void *mem, uint64_t size, uint32_t *stride);
 uint64_t dm_codec_video_gen(const void *mem);
@@ -213,4 +213,11 @@ static int pool_sparse(const void *pool) { int sp = 0; return pool && nvn_pool_l
 static unsigned pool_flags(const void *pool) { unsigned f = 0; nvn_pool_live(pool, &f, NULL); return f; }
 // A linear texture whose GPU writes are copied back into its storage (vka_tex_writeback): one level-free, single-sample colour texture of plain texels
 static int img_wb_kind(const vka_img *im) { return (im->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) && im->mem && im->samples == 1 && im->f.kind < 3 && im->f.bw == 1; }
+static inline void v95_invalidate(vka_img *im) {
+    if(im && im->v95_atlas) {
+        im->v95_atlas=0;
+        atomic_fetch_add_explicit(&g_tgen,1,memory_order_release);
+    }
+}
+void v95_atlas_match(vka_img *,const tex_t *,VkCommandBuffer);
 #endif

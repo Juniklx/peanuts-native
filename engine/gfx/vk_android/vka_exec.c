@@ -1016,7 +1016,19 @@ static void clear_color(const p_clear_color *c) {
     if (S.rc_skip) return;
     if (!S.has_rt || c->index < 0 || c->index >= S.rt.n || c->index >= 8 || !S.rt.color[c->index]) { VRED_ONCE("color clear of target %d, which is not bound", c->index); return; }
     if (!c->mask) return;
-    if (vka_rs_on() && vka_rp_rs(&S.rt, S.has_rt) < 0) { vka_rs_st.skip++; return; }   // DM_RES_SCALE: the bound targets at one scale before the clear measures its rectangle (as a pass does)
+    int split49 = vka_rs_on() && vka_crash49_window(&S.rt);
+    const p_set_rt *targets49 = &S.rt;
+    p_set_rt color49;
+    if (split49) {
+        vka_rp_end();
+        color49 = S.rt;
+        color49.depth = NULL;
+        color49.has_dview = 0;
+        targets49 = &color49;
+        static unsigned logs;
+        if (logs++ < 4) VLOG("FG-V49 Crash: independent color clear");
+    }
+    if (vka_rs_on() && vka_rp_rs(targets49, S.has_rt) < 0) { vka_rs_st.skip++; return; }   // DM_RES_SCALE: the bound targets at one scale before the clear measures its rectangle (as a pass does)
     const tex_t *t = S.rt.color[c->index]; const view_t *v = &S.rt.cview[c->index]; int hv = S.rt.has_cview[c->index];
     vka_img *im = vka_tex_get(t, g_cb); vka_fmt f;
     if (!im || !vka_fmt_of(hv && v->set_format ? v->format : t->d.format, &f)) return;
@@ -1033,7 +1045,7 @@ static void clear_color(const p_clear_color *c) {
     // a channel-masked clear is drawn outside the pass (color_masked)
     uint32_t has = fmt_chan_mask(f.view);   // a mask that covers every channel of the format is a whole clear
     if ((c->mask & has) != has) { vka_rp_end(); color_masked(im, f.vk, f.kind, lv, l0, nl, rc, c->mask, &pc.out.color); vka_barrier(g_cb); return; }
-    int inpass = clear_in_pass(&pc); if (!inpass) vka_clear_outside(&pc);
+    int inpass = !split49 && clear_in_pass(&pc); if (!inpass) vka_clear_outside(&pc);
     if (g_rcl > 0 && im->d.target == NVN_TEXTURE_TARGET_3D) { g_rcl--; VLOG("rc 3d clear: frame %llu serial %llu %ux%ux%u fmt %#x level %u slices %u+%u of %u, %s, %s, rgba %g %g %g %g", (unsigned long long)g_frame, (unsigned long long)im->serial,
         im->w, im->h, vka_img_slices(im, 0), t->d.format, lv, l0, nl, vka_img_slices(im, lv), part ? "scissored" : "whole", inpass ? "in the pass" : "outside", c->rgba[0], c->rgba[1], c->rgba[2], c->rgba[3]); }   // DM_VK_RC_LOG
 }
@@ -1163,7 +1175,14 @@ static int color_masked(vka_img *im, VkFormat fmt, uint8_t kind, uint32_t lv, ui
 static void clear_ds(const p_clear_ds *c) {
     vka_rp_prep_clear(&S.rt, S.has_rt);
     if (S.rc_skip || !S.has_rt || !S.rt.depth) return;
-    if (vka_rs_on() && vka_rp_rs(&S.rt, S.has_rt) < 0) { vka_rs_st.skip++; return; }   // DM_RES_SCALE: as clear_color
+    // Keep the depth image at its current scale. No color image is touched
+    // by this clear. Preserve masked stencil and the original scissor below.
+    int split49 = vka_rs_on() && vka_crash49_window(&S.rt);
+    if (split49) {
+        vka_rp_end();
+        static unsigned logs;
+        if (logs++ < 4) VLOG("FG-V49 Crash: independent depth clear");
+    } else if (vka_rs_on() && vka_rp_rs(&S.rt, S.has_rt) < 0) { vka_rs_st.skip++; return; }   // DM_RES_SCALE: as clear_color
     vka_img *im = vka_tex_get(S.rt.depth, g_cb);
     if (!im || im->f.kind < 3) return;
     vka_tex_own(im, g_cb);
@@ -1178,7 +1197,8 @@ static void clear_ds(const p_clear_ds *c) {
     if (!rc.extent.width) return;
     VkClearValue val = {.depthStencil = {c->depth, (uint32_t)c->stencil & 0xff}};
     vka_pclear pc = {-1, im, im->f.vk, asp, lv, l0, nl, rc, !part, val, val};
-    if (!masked && asp && clear_in_pass(&pc)) { vka_img_written(im); g_stat_ops++; return; }
+    if (split49 && sm) vka_crash50_clear(&S.rt, &pc, sm);
+    if (!split49 && !masked && asp && clear_in_pass(&pc)) { vka_img_written(im); g_stat_ops++; return; }
     vka_rp_end();
     if (masked) { stencil_masked(im, lv, l0, nl, rc, sm, (uint32_t)c->stencil & 0xff); vka_img_written(im); g_stat_ops++; vka_barrier(g_cb); if (!asp) return; }
     vka_clear_outside(&pc);

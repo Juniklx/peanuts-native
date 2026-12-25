@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FG-V20: classify once per motion-field texel. R=weight, G=preference.
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler edge_sampler;
+layout(set=0,binding=1) uniform texture2D previous_frame;
+layout(set=0,binding=2) uniform texture2D current_frame;
+layout(set=0,binding=3) uniform texture2D delta_motion;
+layout(set=0,binding=4,rgba8) uniform writeonly image2D mask;
+float max3(vec3 c){return max(c.r,max(c.g,c.b));}
+float luma(vec3 c){return dot(c,vec3(0.299,0.587,0.114));}
+vec3 prev(vec2 uv){return textureLod(sampler2D(previous_frame,edge_sampler),uv,0.0).rgb;}
+vec3 curr(vec2 uv){return textureLod(sampler2D(current_frame,edge_sampler),uv,0.0).rgb;}
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy),sz=imageSize(mask);
+    if(any(greaterThanEqual(p,sz)))return;
+    vec2 cell=1.0/vec2(sz), uv=(vec2(p)+0.5)*cell;
+    vec4 d=texelFetch(sampler2D(delta_motion,edge_sampler),p,0);
+    vec4 result=vec4(0.0,0.5,0.0,1.0);
+    if(!any(isnan(d))&&!any(isinf(d))){
+        float motion=0.25*max(length(d.xy),length(d.zw));
+        vec2 a=uv+0.25*d.xy*cell,b=uv+0.25*d.zw*cell;
+        vec2 lo=0.5/vec2(textureSize(sampler2D(previous_frame,edge_sampler),0)),hi=1.0-lo;
+        if(motion>0.5&&all(greaterThanEqual(a,lo))&&all(lessThanEqual(a,hi))&&
+           all(greaterThanEqual(b,lo))&&all(lessThanEqual(b,hi))){
+            vec3 ca=prev(a),cb=curr(b);
+            float w=smoothstep(0.5,2.0,motion)*smoothstep(0.05,0.18,max3(abs(ca-cb)));
+            // Local opposite-pair residual only; not a verified forward/backward consistency test.
+            w*=1.0-smoothstep(0.15,0.45,length(d.xy+d.zw)/(1.0+length(d.xy)+length(d.zw)));
+            if(w>0.0){
+                float la=luma(ca),lb=luma(cb);
+                float ga=abs(luma(prev(a+vec2(cell.x,0)))-la)+abs(luma(prev(a+vec2(0,cell.y)))-la);
+                float gb=abs(luma(curr(b+vec2(cell.x,0)))-lb)+abs(luma(curr(b+vec2(0,cell.y)))-lb);
+                float dominance=clamp((gb-ga)/(0.01+ga+gb),-1.0,1.0);
+                // Reject ambiguous contrast preferences rather than sharpening every mismatch.
+                w*=smoothstep(0.18,0.55,abs(dominance));
+                result=vec4(w,0.5+0.5*dominance,0.0,1.0);
+            }
+        }
+    }
+    imageStore(mask,p,result);
+}

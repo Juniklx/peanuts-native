@@ -56,12 +56,63 @@ static int refuse(char *why, size_t n, const char *fmt, ...) {
 
 int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_bind *bs, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *ctx,
              vka_res *out, int max, int *uses_pool, char *why, size_t whyn) {
+    return vka_walk_v23(s, st, e, bs, ssbo_align, dev_align, rd, ctx, out, max, uses_pool, why, whyn, NULL);
+}
+
+// The direct walk uses the current queue's ID mapping and reserved-slot checks.
+// Only plain slots are specialized. Arrays, tables and indirect handles retain the interpreter.
+int vka_walk_v23(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_bind *bs, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *ctx,
+             vka_res *out, int max, int *uses_pool, char *why, size_t whyn, uint64_t *simple) {
+    unsigned direct = 0;
     int n = 0;
     if (st < 0 || st >= VKA_NSTAGE) return refuse(why, whyn, "NVN stage %d", st);
     for (unsigned i = 0; i < e->bind_count; i++) {
         const dmsh_vk_bind *b = &bs[i];
         if (b->kind == DMSH_VK_KIND_UNKNOWN) return refuse(why, whyn, "binding %u has no placed kind", b->binding);
         if (b->set == DMSH_VK_SET_POOL || b->kind == DMSH_VK_KIND_TEX_POOL || b->kind == DMSH_VK_KIND_SAMP_POOL) { if (uses_pool) *uses_pool |= VKA_POOL_READS; continue; }   // a bit (vka_bind.h)
+        if (simple && b->count <= 1 && b->kind <= DMSH_VK_KIND_IMG &&
+            b->kind != DMSH_VK_KIND_SBUF_UBO && !(b->flags & VKA_BF_TABPOOL)) {
+            if (n >= max) return refuse(why, whyn, "more than %d descriptors", max);
+            int reg = b->reg, noslot = (b->flags & DMSH_VK_BF_NOSLOT) || reg < 0;
+            vka_res r = {VKA_R_NULL, b->desc, b->flags, b->dim, b->binding, 0, 0, 0, 0, 0, 0};
+            switch (b->kind) {
+            case DMSH_VK_KIND_CBUF: case DMSH_VK_KIND_SBUF: case DMSH_VK_KIND_UBO_PTR:
+                if (!noslot && reg < 16) {
+                    const vka_range *u = b->kind == DMSH_VK_KIND_SBUF ? &s->ssbo[st][reg] : &s->ubo[st][reg];
+                    if (u->addr) {
+                        r.what = VKA_R_BUF; r.addr = u->addr; r.size = u->size;
+                        if (r.desc == 7) {
+                            if (ssbo_align) {
+                                uint64_t delta = r.addr & (ssbo_align - 1);
+                                r.addr -= delta;
+                                if (r.size) r.size += delta;
+                            } else if (dev_align && (r.addr & (dev_align - 1))) goto generic;
+                        }
+                    }
+                }
+                break;
+            case DMSH_VK_KIND_C1: r.what = VKA_R_C1; break;
+            case DMSH_VK_KIND_SUPPORT: r.what = VKA_R_SUPPORT; break;
+            case DMSH_VK_KIND_DRVCB: r.what = VKA_R_DRV; r.bank = (int16_t)reg; break;
+            case DMSH_VK_KIND_TEX: case DMSH_VK_KIND_TBUF: {
+                int tid = noslot ? 0 : ubo_tex_id(s, (uint32_t)vka_tex_slot(s, st, (unsigned)reg));
+                int sid = b->kind == DMSH_VK_KIND_TEX && b->skind ? samp_of(s, st, b, 0, rd, ctx) : 0;
+                if (tid) {
+                    r.what = b->kind == DMSH_VK_KIND_TEX ? VKA_R_TEX : VKA_R_TBUF;
+                    r.tid = tid; r.sid = sid;
+                }
+                break; }
+            case DMSH_VK_KIND_IMG:
+                if (!noslot && reg < 32) r.tid = ubo_tex_id(s, (uint32_t)s->img[st][reg]);
+                if (r.tid) r.what = VKA_R_IMG;
+                break;
+            default: goto generic;
+            }
+            out[n++] = r;
+            direct++;
+            continue;
+        }
+generic: ;
         unsigned cnt = b->count ? b->count : 1;
         for (unsigned k = 0; k < cnt; k++) {
             if (n >= max) return refuse(why, whyn, "more than %d descriptors", max);
@@ -148,6 +199,7 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
             out[n++] = r;
         }
     }
+    if (simple) *simple += direct;
     return n;
 }
 

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FG-V19: optional in-place correction after the original midpoint Generate.
+// Delta units are an empirical hypothesis from V18 captures, not a DLL ABI.
+#version 450
+layout(local_size_x=8, local_size_y=8) in;
+layout(constant_id=0) const float strength=0.85;
+layout(set=0,binding=2) uniform sampler edge_sampler;
+layout(set=0,binding=3) uniform texture2D previous_frame;
+layout(set=0,binding=4) uniform texture2D current_frame;
+layout(set=0,binding=6) uniform texture2D delta_motion;
+layout(set=0,binding=8,rgba8) uniform image2D generated;
+float max3(vec3 c) { return max(c.r,max(c.g,c.b)); }
+float luma(vec3 c) { return dot(c,vec3(0.299,0.587,0.114)); }
+vec3 prev(vec2 uv) { return textureLod(sampler2D(previous_frame,edge_sampler),uv,0.0).rgb; }
+vec3 curr(vec2 uv) { return textureLod(sampler2D(current_frame,edge_sampler),uv,0.0).rgb; }
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy), sz=imageSize(generated);
+    if(any(greaterThanEqual(p,sz))) return;
+    vec2 uv=(vec2(p)+0.5)/vec2(sz);
+    vec4 d=textureLod(sampler2D(delta_motion,edge_sampler),uv,0.0);
+    if(any(isnan(d)) || any(isinf(d))) return;
+    float motion=0.25*max(length(d.xy),length(d.zw));
+    float w=strength*smoothstep(0.5,2.0,motion);
+    if(w<=0.0) return;
+    vec2 cell=1.0/vec2(textureSize(sampler2D(delta_motion,edge_sampler),0));
+    vec2 a=uv+0.25*d.xy*cell, b=uv+0.25*d.zw*cell;
+    vec2 lo=0.5/vec2(sz), hi=1.0-lo;
+    if(any(lessThan(a,lo))||any(greaterThan(a,hi))||
+       any(lessThan(b,lo))||any(greaterThan(b,hi))) return;
+    vec3 ca=prev(a), cb=curr(b);
+    w*=smoothstep(0.035,0.14,max3(abs(ca-cb)));
+    if(w<=0.0) return;
+    // Preserve matching screen-space pixels (heuristic, not a HUD mask).
+    w*=smoothstep(2.0/255.0,8.0/255.0,max3(abs(prev(uv)-curr(uv))));
+    if(w<=0.0) return;
+    // Local contrast of the two motion-aligned candidates, no sharpening.
+    // A contrast preference is NOT a verified occlusion classification.
+    float la=luma(ca), lb=luma(cb);
+    float ga=abs(luma(prev(a+vec2(cell.x,0)))-la)+abs(luma(prev(a+vec2(0,cell.y)))-la);
+    float gb=abs(luma(curr(b+vec2(cell.x,0)))-lb)+abs(luma(curr(b+vec2(0,cell.y)))-lb);
+    float prefer=0.5+0.5*clamp((gb-ga)/(0.01+0.3*(ga+gb)),-1.0,1.0);
+    vec4 old=imageLoad(generated,p);
+    imageStore(generated,p,vec4(mix(old.rgb,mix(ca,cb,prefer),w),old.a));
+}

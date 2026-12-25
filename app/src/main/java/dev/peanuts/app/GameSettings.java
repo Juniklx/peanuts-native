@@ -235,6 +235,10 @@ final class GameSettings {
             speed.add(track(recRows, Recommend.DRS, new Ui.Setting(a, "📏", "Dynamic resolution", v -> drs(a, g, again)).value(drsValue(Prefs.drs(a, id))).chevron(a)));
         if (BuildConfig.NX_LSFG)   // the generator for this game (Lsfg.choice), a list as the Upscaler's; its target, multiplier and motion estimation stay Settings' for every game
             speed.add(new Ui.Setting(a, "✨", "Frame generation", v -> frameGen(a, g, again)).value(Lsfg.summary(a, id)).chevron(a));
+        if (Fg45Defaults.eligible(id))
+            speed.add(new Ui.Setting(a, "⚙", "FG shared optimizations", null)
+                    .toggle(a, Prefs.sharedOptimizations(a, id), (b, on) -> Prefs.sharedOptimizations(a, id, on))
+                    .says("Experimental Vulkan and frame generation defaults on next launch", "Standard game defaults on next launch"));
         speed.add(track(recRows, Recommend.DRIVER, new Ui.Setting(a, "🎮", "GPU driver", v -> dev.peanuts.ui.DriverActivity.openForGame(a, g.titleId, g.name)).value(driverShort(a, id)).chevron(a)));   // the full GPU driver page, scoped to this game
 
         // ---- Game options: the profile's own switches ----

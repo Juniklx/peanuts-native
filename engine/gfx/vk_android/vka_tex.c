@@ -107,6 +107,10 @@ uint64_t g_img_bytes;
 static uint64_t g_img_made_n, g_img_made_b, g_img_evict_n, g_img_evict_b;
 static vksoft_set g_soft_hard; static uint64_t g_soft_n, g_soft_bytes, g_soft_made, g_soft_whole;   // (under g_tmu) soft textures ("Soft textures" below): live, the storage bytes left out, made, made whole
 static int g_zwant;   // (under g_tmu) img_create_ may make a zero-shared image: vka_tex_get's new image whose content is ST_ZERO ("Zero-shared images" below)
+#include "vka_reuse28.h"
+static int rt28_enabled(void) {
+    return vk29_scale(vka_rs_q) && VKA_ENV("DM_VK_BOTW_REUSE_V28", 0) == 1;
+}
 static int g_rswant;   // (under g_tmu) img_create_ makes the image at DM_RES_SCALE times the texture's size (vka_resscale.inc rs_set_locked)
 
 // The images' memory for the stats line: all of it, and the part whose content the GPU wrote (render targets, copy and storage destinations); the rest was filled from the
@@ -481,12 +485,17 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
         return im;
     }
     int fresh = 0;
+    int reuse28 = (zs || g_rswant) && !base && !res && !fcand && !is_vid &&
+        d->target == NVN_TEXTURE_TARGET_2D && d->flags == NVN_TEXTURE_FLAGS_COMPRESSIBLE &&
+        im->depth == 1 && im->layers == 1 && im->levels == 1 && im->samples == 1 &&
+        !(u & VK_IMAGE_USAGE_STORAGE_BIT) && !compressed(f) && mt < VK_MAX_MEMORY_TYPES &&
+        vk28_target(vka_rs_q,d->width,d->height,mr.size) && rt28_enabled();
     if (zs && mt != UINT32_MAX) {   // the key: the whole create info (ALIAS_BIT in its flags), the format list, the memory type and requirements (images that may alias consistently)
         struct { VkImageCreateFlags fl; VkFormat f; VkImageType it; uint32_t w, h, dp, lv, ly, sm; VkImageUsageFlags u; uint32_t mt, nfl; VkFormat fls[6]; VkDeviceSize size, al; } k;
         memset(&k, 0, sizeof k);
         k.fl = fl; k.f = f->vk; k.it = it; k.w = im->w; k.h = im->h; k.dp = im->depth; k.lv = im->levels; k.ly = im->layers; k.sm = im->samples; k.u = u; k.mt = mt; k.size = mr.size; k.al = mr.alignment;
         if (ci.pNext) { k.nfl = (uint32_t)nfl; memcpy(k.fls, fls, (size_t)nfl * sizeof *fls); }
-        if ((r = vka_imem_bind_zero(im->img, mt, &mr, &k, (uint32_t)sizeof k, &im->m, &fresh))) zs = 0;   // (refused: the image's own memory, as before)
+        if ((r = vka_imem_bind_zero(reuse28, im->img, mt, &mr, &k, (uint32_t)sizeof k, &im->m, &fresh))) zs = 0;   // (refused: the image's own memory, as before)
         else if (!im->m.z) zs = 0;   // (the table had no room: the allocation is its own)
     } else zs = 0;
     // Image families (above): bound to the family's allocation, made at its first image as large as the largest of its descriptions (an image of that size asked for its
@@ -510,7 +519,9 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
                      d->format, (const void *)t->pool, (unsigned long long)t->off, ffresh ? "made the family's allocation" : "bound to the family's allocation", (ffresh ? fgrew : mr.size) / 1048576.0, flw, flh);
         }
     }
-    if (!im->m.dm && (r = vka_imem_bind(im->img, mt, &mr, &im->m))) {   // a run of a shared block, or a dedicated allocation (vka_imgmem.c)
+    if (!im->m.dm && (r = reuse28 && g_rswant
+        ? vka_imem_bind_rt28(im->img, mt, &mr, &im->m)
+        : vka_imem_bind(im->img, mt, &mr, &im->m))) {   // a run of a shared block, or a dedicated allocation (vka_imgmem.c)
         VRED("texture serial %llu: %llu bytes of image memory not allocated (%d; %.0f MiB in %d images, %llu image allocations, at most %u allocations)", (unsigned long long)t->serial,
              (unsigned long long)mr.size, r, g_img_bytes / 1048576.0, g_nlive, (unsigned long long)vka_imem_allocations(), V.props.limits.maxMemoryAllocationCount);
         vk.vkDestroyImage(V.dev, im->img, NULL); free(im); return NULL;
@@ -1188,6 +1199,7 @@ void bc_sync_flush_locked(VkCommandBuffer cb, const int *ids, int nids, vka_img 
                     }
                 }
                 if (nreg) vk.vkCmdCopyImage(cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, nreg, reg);
+                v95_invalidate(dst);
                 dst->gpu_owned = 1; vktl_gpu_wrote(&dst->wr_last, &dst->wr_run, vka_frame()); tf_gpu_wrote_locked(dst);   // (vktl_gpu_redrawn)
                 static _Atomic int n_bc;
                 if (atomic_fetch_add(&n_bc, 1) < 8)
@@ -1399,6 +1411,7 @@ static void img_limit_update(uint64_t cur_frame) {   // caller holds g_tmu
                                                  pressed ? (in.psi_some10 >= cfg.shrink ? "shrinking" : "holding") : "eased, the RAM rule again", (unsigned long long)(lim >> 20), imgs / 1048576.0,
                                                  in.ws_bytes / 1048576.0, in.mem_avail / 1048576.0, vktl_reserve(in.mem_total, &cfg, pressed) / 1048576.0);
     }
+    vka_imem28_tick(cur_frame,rt28_enabled(),pressed,lim,imgs);
     g_img_lim = lim; g_img_ws = in.ws_bytes;
     uint64_t d = lim > old ? lim - old : old - lim;
     static _Atomic int nl;
@@ -1425,7 +1438,8 @@ void vka_tex_prune_locked(void) {
     // about 900 images in Mario Kart World at a 2300 MiB limit, and that took 0.8-1.2 s in one frame on Turnip (Adreno 740; each race lap met one). With a budget the
     // evictions go on in the next frames (g_prune_more) until the target is reached; the cache is over its limit by what was made meanwhile
     static uint64_t prune_frame, prune_ns; static int g_prune_more;
-    uint64_t budget_ns = (uint64_t)VKA_ENV("DM_VK_PRUNE_MS", 0) * 1000000ull, t_prune = 0;
+    int budget_ms = VKA_ENV("DM_VK_PRUNE_MS", 0);
+    uint64_t budget_ns = budget_ms > 0 ? (uint64_t)budget_ms * 1000000ull : 0, t_prune = 0;
     if (!budget_ns) g_prune_more = 0;
     if (!vktl_prune_due(total_bytes, limit_bytes, vktl_target(limit_bytes, g_img_ws, &cfg, pressed), g_prune_more)) { g_prune_more = 0; return; }
     if (g_prune_dry == cur_frame) return;   // (dry: this frame had nothing to evict; a miss after it finds nothing new)
@@ -1483,7 +1497,7 @@ void vka_tex_prune_locked(void) {
     uint64_t last_age = 0;
     int cut = 0;
     for (int k = 0; k < nc && total_bytes > target; k++) {
-        if (budget_ns && vktl_budget_spent(budget_ns, k, prune_ns + (now_ns() - t_prune))) { cut = 1; break; }
+        if (budget_ns && vktl_prune_slice_spent(budget_ns, pruned, prune_ns + (now_ns() - t_prune))) { cut = 1; break; }
         if (vktl_guard_ws(&cfg, pinned, total_bytes, (uint64_t)c[k].im->bytes, g_img_ws)) continue;
         uint64_t before = g_img_bytes + vka_imem_zbytes();
         if (c[k].gpu) {   // (only under hard memory pressure: the image comes back empty, so say so)
@@ -1497,6 +1511,15 @@ void vka_tex_prune_locked(void) {
         pruned++; bytes_freed += b; total_bytes = after; last_age = cur_frame - c[k].last;   // (skipped candidates break the array's order: not c[pruned - 1])
     }
     if (budget_ns) { prune_ns += now_ns() - t_prune; g_prune_more = cut; }
+    if (budget_ns && VKA_ENV("DM_VK_FG_PRUNE_LOG", 0)) {
+        static unsigned logged_slices;
+        if ((pruned || cut) && logged_slices < 128) {
+            logged_slices++;
+            VLOG("FG-V3 prune: frame %llu evicted %d/%d, freed %.2f MiB, time %.2f ms this frame, limit %.1f MiB, resident %.1f MiB, continuation %d, pressure %d",
+                 (unsigned long long)cur_frame, pruned, nc, bytes_freed / 1048576.0, prune_ns / 1e6,
+                 limit_bytes / 1048576.0, total_bytes / 1048576.0, cut, pressed);
+        }
+    }
     g_img_evict_n += (uint64_t)pruned; g_img_evict_b += bytes_freed;
     if (pruned) {
         static _Atomic int n; static int was_cut;   // (a prune spread over frames is one line, its first)
@@ -1598,6 +1621,31 @@ static vka_img *img_create_gl(const tex_t *t, const vka_fmt *f) {
     return im;
 }
 
+// FG-V24: aggregate misses, including bursts of sub-5 ms allocations that
+// never reached the individual FG-V3 slow-image threshold. Protected by g_tmu.
+// Flush on the next first-use event. These are CPU times, not GPU timestamps.
+static void fg24_image_cost(uint64_t frame, uint64_t prune, uint64_t classify,
+                            uint64_t create, uint64_t init) {
+    static uint64_t last, totals[4];
+    static unsigned count, logged;
+    if (frame != last) {
+        uint64_t sum = totals[0] + totals[1] + totals[2] + totals[3];
+        if ((sum >= 5000000ull || count >= 32) && logged < 128) {
+            logged++;
+            VLOG("FG-V24 images: frame %llu attempts %u total %.3f ms prune %.3f classify %.3f create_bind %.3f init %.3f",
+                 (unsigned long long)last, count, sum / 1e6, totals[0] / 1e6,
+                 totals[1] / 1e6, totals[2] / 1e6, totals[3] / 1e6);
+        }
+        last = frame;
+        count = 0;
+        memset(totals, 0, sizeof totals);
+    }
+    count++;
+    totals[0] += prune;
+    totals[1] += classify;
+    totals[2] += create;
+    totals[3] += init;
+}
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
     if (!t || !t->serial || !vka_ok()) return NULL;
     pthread_mutex_lock(&g_tmu);
@@ -1653,7 +1701,8 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
         uint32_t vmin = 0, base = sparse_sampled(t, &f) ? sparse_base(t->pool, t->mem, &t->d, &t->L, &vmin) : 0;
         int mode = 0, tf_new = 0;
         int soft = 0;
-        uint64_t t_new = 0;
+        uint64_t t_new = 0, t_pruned = 0, t_classified = 0, t_created = 0;
+        int trace_new = !im && VKA_ENV("DM_VK_FG_IMG_TRACE", 0);
         if (!im && t->mem && VKA_ENV("DM_VK_SHARE_MISS", 0)) {   // DM_VK_SHARE_MISS=1 (diagnostic): a new image although a live one is at the same storage, and why
             static struct { VkFormat a, b; uint32_t aw, bw; } seen[64]; static int ns;   // (under g_tmu)
             int lk2; for (vka_img *o = live_first(t->mem, &lk2); o; o = live_next(o, t->mem, &lk2)) {
@@ -1671,15 +1720,18 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             t_new = now_ns();
             linger_prune_locked();   // lingering images past their frames go (linger_keep)
             vka_tex_prune_locked();
+            if (trace_new) t_pruned = now_ns();
             int cw = cpuw_take(t->serial, 0), tfcw = vksm_del(&g_tfcpuw, t->serial);   // (tfcw: the follow rule's flush mark put it in g_cpuw)
             mode = first_mode(t, &f, cw, tfcw);
             tf_new = mode == ST_TRACK && g_tf_rule;   // (the rule alone tracks it: vka_tf_takes)
             soft = !base && soft_want(t, &f, mode);
             g_zwant = mode == ST_ZERO && !(t->d.flags & NVN_TEXTURE_FLAGS_IMAGE);   // (size: vkz_candidate)
+            if (trace_new) t_classified = now_ns();
             im = img_create_gl(t, &f);   // GL interop
             if (!im) im = img_create(t, &f, soft ? soft_levels(d_levels_of(t)) : base);
             g_zwant = 0;
             if (im && soft) soft_note(im, t);   // (a soft texture: from level 1, "Soft textures" above)
+            if (trace_new) t_created = now_ns();
         }
         if (im && !im->inited) {
             im->vmin = vmin;
@@ -1726,7 +1778,24 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             if (ucb) { vka_up_point(vka_up_cur(ucb)); vka_up_end(); }   // (an upload of many pieces, upload_mt, checks the batch budget only here)
             throttle = ucb != VK_NULL_HANDLE;
         }
-        if (t_new) { atomic_fetch_add_explicit(&g_new_ns, now_ns() - t_new, memory_order_relaxed); atomic_fetch_add_explicit(&g_new_n, 1, memory_order_relaxed); }
+        if (t_new) {
+            uint64_t elapsed = now_ns() - t_new;
+            atomic_fetch_add_explicit(&g_new_ns, elapsed, memory_order_relaxed);
+            atomic_fetch_add_explicit(&g_new_n, 1, memory_order_relaxed);
+            if (trace_new) fg24_image_cost(vka_frame(), t_pruned - t_new,
+                    t_classified - t_pruned, t_created - t_classified, elapsed - (t_created - t_new));
+            if (trace_new && elapsed >= 5000000ull) {
+                static unsigned logged_images;
+                if (logged_images < 128) {
+                    logged_images++;
+                    VLOG("FG-V3 image: frame %llu serial %llu %ux%u mode %d result %d total %.2f ms, prune+linger %.2f, classify %.2f, create+bind %.2f, first content+bookkeeping %.2f",
+                         (unsigned long long)vka_frame(), (unsigned long long)t->serial, t->d.width, t->d.height,
+                         mode, im != NULL, elapsed / 1e6, (t_pruned - t_new) / 1e6,
+                         (t_classified - t_pruned) / 1e6, (t_created - t_classified) / 1e6,
+                         (elapsed - (t_created - t_new)) / 1e6);
+                }
+            }
+        }
     }
     if (im) { im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); }
     map_put(t->serial, im);
@@ -1913,6 +1982,7 @@ static void img_written_core(vka_img *im, int color_level, int bc_mode, const bc
     if (!im->gpu_owned && im->m.size >= big_min()) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 64)   // large images: the first GPU write (DM_VK_BIGIMG_MB)
         VLOG("large image serial %llu %ux%u layers %u format %#x (%.1f MiB): first GPU write at frame %llu (%s:%d), sampled by %u draws before, %u other textures over its storage", (unsigned long long)im->serial,
              im->w, im->h, im->layers, im->d.format, im->m.size / 1048576.0, (unsigned long long)vka_frame(), file, line, im->nsamp, im->novl); }
+    v95_invalidate(im);
     im->gpu_owned = 1;
     if (!t_no_wr_stamp) vktl_gpu_wrote(&im->wr_last, &im->wr_run, vka_frame());   // drawn once or redrawn (vktl_gpu_redrawn, the pressure prune)
     tf_gpu_wrote_locked(im);   // (texture follow: the GPU-written ranges)

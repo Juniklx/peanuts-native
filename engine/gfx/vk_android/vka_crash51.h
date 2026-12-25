@@ -1,0 +1,42 @@
+#pragma once
+// First color in the six-color pass observed in Crash 4. Storage intent is
+// permitted only on the guest image, never on the scaled raster allocation.
+static inline int crash51_candidate(unsigned colors, unsigned width, unsigned height,
+                                    unsigned fmt, unsigned flags, unsigned depth_fmt,
+                                    unsigned layers, unsigned levels, unsigned samples) {
+    return colors == 6 && width == 1280 && height == 720 && fmt == 122 && flags == 12 &&
+           depth_fmt == 130 && layers == 1 && levels == 1 && samples == 1;
+}
+static inline int crash52_candidate(unsigned colors, unsigned width, unsigned height,
+                                    unsigned fmt, unsigned flags, unsigned depth_fmt,
+                                    unsigned layers, unsigned levels, unsigned samples) {
+    return colors == 1 && width == 1280 && height == 720 && fmt == 77 && flags == 12 &&
+           depth_fmt == 130 && layers == 1 && levels == 1 && samples == 1;
+}
+// R8 auxiliary color paired with the same depth image as the six-color pass.
+static inline int crash53_candidate(unsigned colors, unsigned width, unsigned height,
+                                    unsigned fmt, unsigned flags, unsigned depth_fmt,
+                                    unsigned layers, unsigned levels, unsigned samples) {
+    return colors == 1 && width == 1280 && height == 720 && fmt == 9 && flags == 12 &&
+           depth_fmt == 130 && layers == 1 && levels == 1 && samples == 1;
+}
+static inline unsigned crash51_flags(unsigned flags, unsigned image_bit, int candidate, int up) {
+    return candidate && up ? flags & ~image_bit : flags;
+}
+
+// Crash 4 compute only. In this shader the six non-array texture descriptors
+// occupy support slots 1..6. The two storage outputs stay at native scale.
+static inline int crash54_match(unsigned long long key, unsigned stage, unsigned n, unsigned q) {
+    return key == 0x061ad591fc3baeeeULL && stage == 5 && n == 14 && q == 8;
+}
+static inline float crash54_scale(unsigned mask, unsigned slot) {
+    return slot >= 1 && slot <= 6 && (mask & (1u << (slot - 1))) ? 2.0f : 1.0f;
+}
+
+// Only the observed BGRA8 color fetch may retry on its next use as a target.
+// Bound repeated image swaps within a frame, retaining the normal fallback.
+static inline int crash55_retry(unsigned long long key, unsigned q, unsigned w, unsigned h,
+                                unsigned fmt, unsigned flags, int copied, unsigned retries) {
+    return key == 0x513b3ecfcd04da99ULL && q == 8 && w == 1280 && h == 720 &&
+           fmt == 44 && flags == 8 && copied && retries < 2;
+}

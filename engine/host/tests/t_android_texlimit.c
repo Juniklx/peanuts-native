@@ -371,5 +371,11 @@ int main(void) {
       CHECK(!vktl_dead_kind(f, old, 1, 1, 0, 1, 1) && !vktl_dead_kind(f, old, 1, 0, 1, 1, 1), "held / busy or still in flight: live");
       CHECK(!vktl_dead_kind(f, 0, 1, 0, 0, 1, 1) && !vktl_dead_kind(5, 9, 1, 0, 0, 1, 1), "never used, or a frame counter behind it: live"); }
     if (!fails) printf("t_android_texlimit: ok\n");
+    // FG-V3: a 3 ms slice with 1 ms evictions should stop after three, not eight.
+    CHECK(!vktl_prune_slice_spent(0, 100, 9000000), "unlimited mode unchanged");
+    CHECK(!vktl_prune_slice_spent(3000000, 0, 9000000), "scan/sort overshoot still allows first actual eviction");
+    CHECK(!vktl_prune_slice_spent(3000000, 2, 2000000), "within slice");
+    CHECK(vktl_prune_slice_spent(3000000, 3, 3000000), "stop immediately at budget");
+    CHECK(vktl_prune_slice_spent(3000000, 1, 9000000), "one expensive eviction may overshoot; stop before the next");
     return fails != 0;
 }

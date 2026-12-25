@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FG-V20: interpolate low-resolution classification, sample colors at full resolution.
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(constant_id=0) const float strength=0.50;
+layout(set=0,binding=0) uniform sampler edge_sampler;
+layout(set=0,binding=1) uniform texture2D previous_frame;
+layout(set=0,binding=2) uniform texture2D current_frame;
+layout(set=0,binding=3) uniform texture2D delta_motion;
+layout(set=0,binding=4) uniform texture2D mask;
+layout(set=0,binding=5,rgba8) uniform image2D generated;
+float max3(vec3 c){return max(c.r,max(c.g,c.b));}
+vec3 prev(vec2 uv){return textureLod(sampler2D(previous_frame,edge_sampler),uv,0.0).rgb;}
+vec3 curr(vec2 uv){return textureLod(sampler2D(current_frame,edge_sampler),uv,0.0).rgb;}
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy),sz=imageSize(generated);
+    if(any(greaterThanEqual(p,sz)))return;
+    vec2 uv=(vec2(p)+0.5)/vec2(sz);
+    vec2 m=textureLod(sampler2D(mask,edge_sampler),uv,0.0).rg;
+    float w=strength*m.x;
+    if(w<=1.0/255.0)return;
+    vec4 d=textureLod(sampler2D(delta_motion,edge_sampler),uv,0.0);
+    if(any(isnan(d))||any(isinf(d)))return;
+    vec2 cell=1.0/vec2(textureSize(sampler2D(delta_motion,edge_sampler),0));
+    vec2 a=uv+0.25*d.xy*cell,b=uv+0.25*d.zw*cell;
+    vec2 lo=0.5/vec2(sz),hi=1.0-lo;
+    if(any(lessThan(a,lo))||any(greaterThan(a,hi))||any(lessThan(b,lo))||any(greaterThan(b,hi)))return;
+    // Screen-space stable content protection, at output resolution.
+    w*=smoothstep(2.0/255.0,8.0/255.0,max3(abs(prev(uv)-curr(uv))));
+    if(w<=1.0/255.0)return;
+    vec3 ca=prev(a),cb=curr(b);
+    w*=smoothstep(0.035,0.10,max3(abs(ca-cb)));
+    if(w<=1.0/255.0)return;
+    vec4 old=imageLoad(generated,p);
+    imageStore(generated,p,vec4(mix(old.rgb,mix(ca,cb,m.y),w),old.a));
+}

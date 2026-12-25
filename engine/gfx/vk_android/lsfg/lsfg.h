@@ -28,6 +28,16 @@ typedef struct {
     float smoothed_interval, output_credit, probe_base_rate, unloaded_base_rate;
     size_t issued, probe_previous_limit, limit; uint32_t probe_failures, burst_streak;   // sustained rate recovery across burst filter
     double below_since;   // decoupled: since when the base has been under min_base while generating (0 = not)
+    double recovery_since;   // FG-V2: time of the most recent recoverable gap
+    float recovery_nominal_s;   // FG-V2: expected interval; zero disables adaptive recovery
+    uint32_t recovery_streak;
+    int fractional_60;   // FG-V5: caller opt-in; independent of fixed 2x
+    int fractional_guard;  // FG-V6: optional short cooldown after repeated FIFO stalls
+    unsigned fractional_stall_streak, fractional_cooldown;
+    unsigned fractional_slots;   // FG-V7: reset debt when the output/refresh ratio changes
+    float fractional_target_hz;   // FG-V5: effective measured output target, zero outside mode
+    int fixed_hold_grid;   // FG-V2: opt-in fixed 2x near nominal display cadence
+    float fixed_recovery_s;   // FG-V1: opt-in shorter recovery for fixed 2x; zero retains the original duration
     float min_base;   // set by the caller with decoupled: the floor (DM_LSFG_MIN_FPS, default 30; 0 = none)
     int decoupled;   // set by the caller: the game's speed follows its measured rate (the host's frame limiter), so a slower base does not slow the game down
 } lsfg_pacer;
@@ -41,12 +51,18 @@ void lsfg_pacer_reset(lsfg_pacer *p);
 #ifdef VK_VERSION_1_0
 enum { LSFG_MAX_GENERATIONS = 3, LSFG_GENERATION_SLOTS = LSFG_MAX_GENERATIONS * (LSFG_MAX_GENERATIONS + 1) / 2 };
 typedef struct lsfg_chain lsfg_chain;
+#include "lsfg_gpu_trace.h"
+// Recording-only pointer; clear before leaving the current command buffer.
+void lsfg_chain_set_trace(lsfg_chain *c, lsfg_gpu_trace *trace);
+void lsfg_chain_set_ab(lsfg_chain *c, int requested);
 // The chain for frames of extent ext (RGBA8 UNORM inputs); flow_scale 0.25..1 is the optical flow's resolution. outs[g] are the images generation g writes (storage, RGBA8)
 lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_scale, VkImage outs[LSFG_MAX_GENERATIONS], VkImageView out_views[LSFG_MAX_GENERATIONS]);
 void lsfg_chain_free(lsfg_chain *c);   // the GPU must be done with it
 VkImage lsfg_chain_input(lsfg_chain *c, uint64_t count);   // the image game frame count is copied into (GENERAL layout)
-void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count);                            // after the copy: mipmaps, alpha, beta of frame count
+void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, int with_beta); // always mipmaps/alpha; beta only when requested
 void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, size_t gen);  // generation gen of ngen between frames count - 1 and count, into outs[gen]
+void lsfg_chain_generate_phase(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, unsigned slot);  // FG-V8: immutable timestamp slot into outs[0]
+void lsfg_chain_generate_phase_to(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, unsigned slot, unsigned out);
 // Diagnostics (DM_LSFG_DUMP, vka_framegen.c): the chain's images worth looking at, in GENERAL layout: the inputs, the flow input, the motion fields. The count returned
 typedef struct { VkImage img; VkExtent2D ext; VkFormat fmt; const char *name; } lsfg_dbg_img;
 int lsfg_chain_debug_images(lsfg_chain *c, lsfg_dbg_img *out, int max);
