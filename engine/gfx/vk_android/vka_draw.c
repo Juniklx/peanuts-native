@@ -2427,6 +2427,7 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                 src59->dim == 1 && !src59->elem &&
                 VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_NATIVE_V59", 1) == 1) {
                 uint64_t now63 = vka_frame(), version63 = 0;
+                if (vka_rs_q == 6) vka_gp_crash64(now63);
                 VkImage image63 = VK_NULL_HANDLE;
                 int enable63 = (vka_rs_q == 5 || vka_rs_q == 6) && !g_wk.has_rw_img &&
                                VKA_ENV("DM_VK_CRASH_REUSE_V63", 1) == 1;

@@ -12,6 +12,7 @@
 // report takes the cheapest step of each pass shape as that overhead (the floor) and gives each draw key its time above it ("gpu prof split:" lines, by vertex / pixel
 // key pair and by pixel key). The profiled frame then costs far more than the others (thousands of passes); its relative split is what counts
 #include "vka.h"
+#include "vka_crash64.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -81,6 +82,32 @@ typedef struct { char k; uint64_t key, pkey; uint32_t n; uint64_t work; double m
 static int sp_by_over(const void *a, const void *b) { double d = ((const sp_key *)b)->over - ((const sp_key *)a)->over; return d > 0 ? 1 : d < 0 ? -1 : 0; }
 static void split_report(const struct step_ *s, int ns);
 static int by_ms(const void *a, const void *b) { double d = ((const step *)b)->ms - ((const step *)a)->ms; return d > 0 ? 1 : d < 0 ? -1 : 0; }
+static uint64_t seen64;
+static unsigned samples64;
+static int auto64;
+void vka_gp_crash64(uint64_t frame) { seen64 = g_sub_frame_set ? g_sub_frame : frame; }
+
+static void report64(const step *steps, int ns) {
+    crash64_group groups[CRASH64_MAX];
+    unsigned n = 0;
+    double other = 0;
+    for (int k = 0; k < ns; ++k) {
+        const gp_mark *b = &g_m[steps[k].i], *a = b - 1;
+        if (b->passes <= a->passes) continue;
+        if (!crash64_add(groups, &n, b->desc, b->passes - a->passes, b->draws - a->draws, steps[k].ms))
+            other += steps[k].ms;
+    }
+    VLOG("FG-V64 GPU: sample=%u frame=%llu groups=%u unclassified_ms=%.3f full=%d",
+         samples64, (unsigned long long)g_frame, n, other, g_n == NQ);
+    for (unsigned i = 0; i < n && i < 5; ++i) {
+        unsigned best = i;
+        for (unsigned j = i+1; j < n; ++j) if (groups[j].ms > groups[best].ms) best = j;
+        crash64_group g = groups[best];
+        groups[best] = groups[i];
+        VLOG("FG-V64 pass: rank=%u ms=%.3f steps=%u draws=%llu %s", i+1, g.ms, g.count,
+             (unsigned long long)g.draws, g.name);
+    }
+}
 static void report(void) {
     static uint64_t t[NQ];
     if (g_get(V.dev, g_qp, 0, (uint32_t)g_n, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT)) { VLOG("gpu prof: frame %llu: results not ready", (unsigned long long)g_frame); return; }
@@ -96,6 +123,7 @@ static void report(void) {
     }
     VLOG("gpu prof: frame %llu: %d timestamps, %.2f ms GPU: passes %.2f ms (%d), dispatches %.2f ms (%d), clears / copies %.2f ms, steps with nothing recorded (barriers, uploads, writebacks) %.2f ms",
          (unsigned long long)g_frame, g_n, tot, pass, npass, disp, ndisp, xfer, bare);
+    if (auto64) report64(s, ns);
     if (VKA_ENV("DM_VK_GPUPROF_LIST", 0))   // every step in order
         for (int k = 0; k < ns; k++) { const gp_mark *a = &g_m[s[k].i - 1], *b = &g_m[s[k].i];
             char ws[200]; what_str(&b->w, ws, sizeof ws);
@@ -138,10 +166,14 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
     if (g_state == 1 && frame != g_frame) { g_state = 2; vka_gp_active = 0; g_cb = VK_NULL_HANDLE; }
     if (g_state == 2 && vka_done() >= g_fence) { report(); g_state = 0; }
     if (g_state == 0) {
-        int every = VKA_ENV("DM_VK_GPUPROF", 0);
+        int every = VKA_ENV("DM_VK_GPUPROF", -1);
+        auto64 = every == -1 && seen64 && crash64_due(frame, seen64, g_last_frame, samples64) &&
+                 VKA_ENV("DM_VK_CRASH_GPU_V64", 1) == 1;
+        if (auto64) every = CRASH64_INTERVAL;
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
         g_state = 1; g_frame = g_last_frame = frame; g_n = 0; vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
-        g_split = VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;
+        if (auto64) ++samples64;
+        g_split = auto64 ? 0 : VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;
         g_reset(cb, g_qp, 0, NQ);
     }
     if (g_state == 1) { g_cb = cb; mark(cb, 1, "submission", 0); }
