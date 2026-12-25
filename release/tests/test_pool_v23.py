@@ -7,7 +7,7 @@ draw = (vk / "vka_draw.c").read_text()
 assert "g_pool_v23[0].pool = g_pool_v23[1].pool = VK_NULL_HANDLE" in draw
 assert "g_cb = cb; vka_dyn_invalidate();" in draw
 assert "g_pool_v23[1].pool = VK_NULL_HANDLE" in (vk / "vka_memu_draw.inc").read_text()
-assert "g_pool_v23[1].pool = VK_NULL_HANDLE" in draw[draw.index("static void nf_pass"):]
+assert draw.count("g_pd[1].n = 0; g_pool_v23[1].pool = VK_NULL_HANDLE; g_dispatches++") == 2
 assert "g_pool_v23[0].pool = VK_NULL_HANDLE" in draw[draw.index("if (istart) {"):]
 decision = draw[draw.index("// FG-V23: replay thread"):draw.index("static void descriptor_begin_v23")]
 push = draw[draw.index("static int sets_push("):draw.index("static void memu_bind_arena(void);")]

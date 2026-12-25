@@ -1298,7 +1298,8 @@ static void img_evict_locked(vka_img *im) {
 // The texture cache's limit (vka_texlimit.h): measured from the device every 60 frames (15 under memory pressure), or DM_VK_IMG_LIMIT_MB. Images over it are evicted least recently
 // used first, never one used in this frame or the last, and never one of the working set (the scene's own images, which evicting only makes the next frames upload again); a working
 // set larger than the limit stays (logged), as uploading it again every frame costs far more than the memory
-static uint64_t g_img_lim, g_lim_frame, g_prune_dry, g_img_ws;   // g_img_ws: the working set at the last limit update (vktl_in ws_bytes)
+uint64_t g_img_lim;
+static uint64_t g_lim_frame, g_prune_dry, g_img_ws;   // g_img_ws: the working set at the last limit update (vktl_in ws_bytes)
 static vktl_psi g_psi;   // the pressure policy across updates (vktl_psi_update: hysteresis, so a spike does not flap the limit)
 static _Atomic int g_psi_pub;   // g_psi.pressed as of the last limit update, for readers without g_tmu (vka_tex_join_mem)
 static uint64_t meminfo_kb(const char *buf, const char *key) { const char *p = strstr(buf, key); return p ? strtoull(p + strlen(key), NULL, 10) : 0; }
@@ -1541,6 +1542,38 @@ void vka_tex_prune_locked(void) {
 }
 
 #include "vka_resscale.inc"   // resolution scale (DM_RES_SCALE)
+// FG-V26: registered backing image only, not a reconstructed view. Do not
+// call vka_tex_get or rs_can_locked: both can change state during inspection.
+int vka_scale_meta26(int id, const vka_img *target, char *out, size_t cap);
+int vka_scale_meta26(int id, const vka_img *target, char *out, size_t cap) {
+    pthread_mutex_lock(&g_tmu);
+    const vka_img *im = target;
+    if (!target && id > 0) {
+        const treg_ent *te = treg_lookup(id);
+        smap_ent *m = te && te->t.serial ? map_get(te->t.serial) : NULL;
+        im = m ? m->im : NULL;
+    }
+    if (!im || (!target && !im->rsc && !im->gpu_owned && !im->rs_no && im->f.kind < 3)) {
+        pthread_mutex_unlock(&g_tmu); return 0;
+    }
+    const nvn_texdesc *d = &im->d;
+    int deny = vkrs_deny_find(&g_rs_deny, d->width, d->height, im->f.vk, d->flags);
+    const char *state = im->rsc ? "scaled" :
+        !vka_rs_on() ? "native" :
+        (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) ? "storage" :
+        (d->flags & NVN_TEXTURE_FLAGS_IMAGE) ? "image-flag" :
+        (d->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) ? "special" :
+        !rs_shape_ok(im) ? "shape" :
+        (im->mode != ST_ZERO || im->from_mem || im->track || im->vtrack || im->wt || im->is_video || im->rs || im->vpool || im->soft || im->base) ? "content" :
+        (deny >= 0 && g_rs_deny.e[deny].why < RS_WHY_N) ? g_rs_short[g_rs_deny.e[deny].why] :
+        im->rs_no ? "excluded" : "unscaled";
+    int len = snprintf(out, cap, "%llu\t%ux%u\t%ux%u\t%d\t%u\t%u\t%#x\t%s",
+        (unsigned long long)im->serial, (unsigned)d->width, (unsigned)d->height,
+        im->w, im->h, (int)im->f.vk, im->levels, im->layers, (unsigned)d->flags, state);
+    pthread_mutex_unlock(&g_tmu);
+    return len > 0 && (size_t)len < cap;
+}
+
 
 // ---------- Level children ----------
 // On the Switch textures over the same pool memory are one storage. A texture whose storage is levels k.. of a live image's (nvn_tex_level_of: the same format and the same

@@ -1514,37 +1514,6 @@ void vka_tex_id_check(int id) {
     pthread_mutex_unlock(&g_tmu); nvn_pool_use(0);
 }
 // What texture ID id is, for a report: its texture, the registration's view and the image (or why there is none)
-// FG-V26: registered backing image only, not a reconstructed view. Do not
-// call vka_tex_get or rs_can_locked: both can change state during inspection.
-int vka_scale_meta26(int id, const vka_img *target, char *out, size_t cap);
-int vka_scale_meta26(int id, const vka_img *target, char *out, size_t cap) {
-    pthread_mutex_lock(&g_tmu);
-    const vka_img *im = target;
-    if (!target && id > 0) {
-        const treg_ent *te = treg_lookup(id);
-        smap_ent *m = te && te->t.serial ? map_get(te->t.serial) : NULL;
-        im = m ? m->im : NULL;
-    }
-    if (!im || (!target && !im->rsc && !im->gpu_owned && !im->rs_no && im->f.kind < 3)) {
-        pthread_mutex_unlock(&g_tmu); return 0;
-    }
-    const nvn_texdesc *d = &im->d;
-    int deny = vkrs_deny_find(&g_rs_deny, d->width, d->height, im->f.vk, d->flags);
-    const char *state = im->rsc ? "scaled" :
-        !vka_rs_on() ? "native" :
-        (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) ? "storage" :
-        (d->flags & NVN_TEXTURE_FLAGS_IMAGE) ? "image-flag" :
-        (d->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) ? "special" :
-        !rs_shape_ok(im) ? "shape" :
-        (im->mode != ST_ZERO || im->from_mem || im->track || im->vtrack || im->wt || im->is_video || im->rs || im->vpool || im->soft || im->base) ? "content" :
-        (deny >= 0 && g_rs_deny.e[deny].why < RS_WHY_N) ? g_rs_short[g_rs_deny.e[deny].why] :
-        im->rs_no ? "excluded" : "unscaled";
-    int len = snprintf(out, cap, "%llu\t%ux%u\t%ux%u\t%d\t%u\t%u\t%#x\t%s",
-        (unsigned long long)im->serial, (unsigned)d->width, (unsigned)d->height,
-        im->w, im->h, (int)im->f.vk, im->levels, im->layers, (unsigned)d->flags, state);
-    pthread_mutex_unlock(&g_tmu);
-    return len > 0 && (size_t)len < cap;
-}
 void vka_tex_id_desc(int id, char *b, size_t n) {
     pthread_mutex_lock(&g_tmu);
     const treg_ent *te = treg_lookup(id);

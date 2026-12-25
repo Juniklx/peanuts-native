@@ -116,7 +116,14 @@ jobs:
               -PnxPackStage="$NX_PACK_STAGE" apk 2>&1 | tee "$RUNNER_TEMP/fg-v56-gradle.log"; then
               break
             fi
-            if [[ "$attempt" == 3 ]] || ! grep -Eq 'Received status code 429|429 Too Many Requests' "$RUNNER_TEMP/fg-v56-gradle.log"; then exit 1; fi
+            if [[ "$attempt" == 3 ]] || ! grep -Eq 'Received status code 429|429 Too Many Requests' "$RUNNER_TEMP/fg-v56-gradle.log"; then
+              for build in .cxx/RelWithDebInfo/*/arm64-v8a; do
+                if [[ -f "$build/build.ninja" ]]; then
+                  "$ANDROID_HOME/cmake/3.22.1/bin/ninja" -C "$build" -k0 nxhost || true
+                fi
+              done
+              exit 1
+            fi
             sleep "$((attempt * 45))"
           done
           test -s out/nxnative-android-peanuts.apk

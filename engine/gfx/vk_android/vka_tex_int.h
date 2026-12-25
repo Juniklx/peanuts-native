@@ -84,7 +84,7 @@ void tf_mark_mode0(uint64_t serial);
 void tf_img_mode0(vka_img *im);
 void tf_img_untracked(vka_img *im);
 extern uint64_t g_recorded_fence;
-extern uint64_t g_img_bytes;
+extern uint64_t g_img_bytes, g_img_lim;
 extern vksm_epochs g_tmap_gen;
 extern _Atomic uint32_t *g_sver;
 extern _Atomic uint32_t g_tgen;

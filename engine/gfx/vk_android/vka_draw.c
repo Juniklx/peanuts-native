@@ -3256,29 +3256,6 @@ static void mdi_cpu(int indexed, uint64_t ind, uint64_t cnt, uint32_t n, uint32_
 typedef struct {
     vka_dstate *d; const p_set_rt *rt; int has_rt; const p_scissor *sc; int has_sc; const p_draw *dw; const p_draw_idx *di;   // the draw (dw / di: its own record, or the copy draw_topology made)
     uint64_t mdi; uint32_t mdi_n, mdi_st;   // an indirect-count multi-draw made whole at its first record
-    // Binding a depth texture does not imply that this draw tests it. Use
-    // a local attachment set so later draws still see the original bindings.
-    p_set_rt color49;
-    if (has_rt && vka_crash49_window(rt)) {
-        int only = crash49_color_only(d->ds.dt, d->ds.st);
-        static unsigned reports[2];
-        if (reports[only]++ < 6)
-            VLOG("FG-V49 Crash: color_only=%d depth_test=%d stencil_test=%d depth=%llu",
-                 only, (int)d->ds.dt, (int)d->ds.st, (unsigned long long)rt->depth->serial);
-        int stencil50 = crash50_use(&scope50, vka_frame(), rt->color[0]->serial,
-                                    rt->depth->serial, d->ds.dt, d->ds.st);
-        if (stencil50) {
-            static unsigned hits;
-            if (hits++ < 8) VLOG("FG-V50 Crash: stencil draw frame=%llu", (unsigned long long)scope50.frame);
-        } else if (!only) scope50.valid = 0;
-        if (only || stencil50) {
-            color49 = *rt;
-            color49.depth = stencil50 ? &mask50 : NULL;
-            color49.has_dview = 0;
-            rt = &color49;
-        }
-        if (R.on && !rt_same(rt, has_rt, &R.rt, R.has_rt)) vka_rp_end();
-    }
     vka_shader **sh; int mesh, eq_relax, tfc; memu_ent *memu_e;   // draw_shaders
     int prim, expand; VkPrimitiveTopology topo; uint64_t ind; uint32_t inst; p_draw *dwc; p_draw_idx *dic;   // draw_topology
     vka_layout *lay; vka_gkey *k; const vka_shader *fs;   // the pipeline layout, the pipeline key and the pixel shader (draw_key)
@@ -4110,6 +4087,29 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     vka_shader *sh[VKA_NSTAGE] = {0};
     PT(0);
     p_draw dwc; p_draw_idx dic;
+    // Binding a depth texture does not imply that this draw tests it. Use
+    // a local attachment set so later draws still see the original bindings.
+    p_set_rt color49;
+    if (has_rt && vka_crash49_window(rt)) {
+        int only = crash49_color_only(d->ds.dt, d->ds.st);
+        static unsigned reports[2];
+        if (reports[only]++ < 6)
+            VLOG("FG-V49 Crash: color_only=%d depth_test=%d stencil_test=%d depth=%llu",
+                 only, (int)d->ds.dt, (int)d->ds.st, (unsigned long long)rt->depth->serial);
+        int stencil50 = crash50_use(&scope50, vka_frame(), rt->color[0]->serial,
+                                    rt->depth->serial, d->ds.dt, d->ds.st);
+        if (stencil50) {
+            static unsigned hits;
+            if (hits++ < 8) VLOG("FG-V50 Crash: stencil draw frame=%llu", (unsigned long long)scope50.frame);
+        } else if (!only) scope50.valid = 0;
+        if (only || stencil50) {
+            color49 = *rt;
+            color49.depth = stencil50 ? &mask50 : NULL;
+            color49.has_dview = 0;
+            rt = &color49;
+        }
+        if (R.on && !rt_same(rt, has_rt, &R.rt, R.has_rt)) vka_rp_end();
+    }
     draw_st c = {.d = d, .rt = rt, .has_rt = has_rt, .sc = sc, .has_sc = has_sc, .dw = dw, .di = di, .mdi = mdi, .mdi_n = mdi_n, .mdi_st = mdi_st, .sh = sh, .dwc = &dwc, .dic = &dic};
     if (!draw_shaders(&c) || !draw_topology(&c)) return;
     PT(1);
@@ -4452,9 +4452,9 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
           if (!fmt_ok) VRED("NDSR blit: format %d -> %d cannot be blitted with a linear filter on this device: FSR or the network (DM_VK_NDSR)", a->f.vk, b->f.vk);
         }
         // g_pd[1].n = 0: a pass of vka_ndsr.c pushed set 0 with its own layout, so the dispatches' last push is no longer bound: the next dispatch pushes again (push_same)
-        if (fits && mode == 4 && (ndsr_sgsr(g_cb, tin, tout, a, b, fb, sq) || ndsr_fsr(g_cb, tin, tout, a, b, fb, sq, 0))) { g_pd[1].n = 0; g_dispatches++; return; }   // SGSR 1, else FSR 1
+        if (fits && mode == 4 && (ndsr_sgsr(g_cb, tin, tout, a, b, fb, sq) || ndsr_fsr(g_cb, tin, tout, a, b, fb, sq, 0))) { g_pd[1].n = 0; g_pool_v23[1].pool = VK_NULL_HANDLE; g_dispatches++; return; }   // SGSR 1, else FSR 1
         // FSR 1, or for sqrt(colour) every mode (a blit cannot square), as compute passes; then the blit; else the network
-        if (fits && (mode == 2 || sq) && ndsr_fsr(g_cb, tin, tout, a, b, fb, sq, mode == 2 ? 0 : mode == 3 ? 2 : 1)) { g_pd[1].n = 0; g_dispatches++; return; }
+        if (fits && (mode == 2 || sq) && ndsr_fsr(g_cb, tin, tout, a, b, fb, sq, mode == 2 ? 0 : mode == 3 ? 2 : 1)) { g_pd[1].n = 0; g_pool_v23[1].pool = VK_NULL_HANDLE; g_dispatches++; return; }
         if (fits && !sq && fmt_ok > 0 && a->f.vk == fa && b->f.vk == fb &&   // (a blit copies the images' own formats: only where they are the textures')
              (a->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && (b->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
           VkImageLayout la = VK_IMAGE_LAYOUT_GENERAL, lb = VK_IMAGE_LAYOUT_GENERAL;

@@ -122,6 +122,7 @@ static void reset(void) {
     const uint64_t anchor = 1000000000;
     g_panel.period = g_refresh_ns; g_panel.last = anchor;
     g_grid.last = anchor; g_last_desired = 0;
+    dm_present_ns = 0;
     g_grid_timed = g_grid_late = g_grid_presents = 0;
     test_now = anchor + 2000000; queue_delay = wait_delay = deadline = 0;
     submit_error = present_error = hung = submitted = presented = unlocked = 0;
