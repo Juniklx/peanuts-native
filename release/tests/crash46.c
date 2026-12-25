@@ -3,6 +3,12 @@
 #include "../../engine/gfx/vk_android/vka_crash49.h"
 #include "../../engine/gfx/vk_android/vka_crash51.h"
 int main(void) {
+    for (unsigned q = 4; q <= 8; ++q)
+        for (unsigned i = 0; i < 6; ++i) {
+            assert(crash62_budget(q,i,0) == (i < 2));
+            assert(crash62_budget(q,i,1) == (i < (q == 5 ? 3u : 2u)));
+            assert(crash62_budget(q,i,2) == (i < 2));
+        }
     assert(crash59_reader(0x513b3ecfcd04da99ULL,1,8,1));
     assert(crash59_reader(0x7cd8694964f9f97eULL,1,8,1));
     assert(crash59_reader(0x49addb0c7f23176fULL,1,8,1));

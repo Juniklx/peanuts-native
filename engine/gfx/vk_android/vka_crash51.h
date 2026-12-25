@@ -54,3 +54,9 @@ static inline int crash59_reader(unsigned long long key, unsigned stage, unsigne
            (key == 0x513b3ecfcd04da99ULL || key == 0x49addb0c7f23176fULL ||
             key == 0x7cd8694964f9f97eULL || key == 0xec7765177d3604eaULL);
 }
+
+// V61 showed a third mixed read of scene color after two native copies.
+// Permit one extra refresh only at 900p. Never reuse pixels between draws.
+static inline int crash62_budget(unsigned q, unsigned attempts, int enabled) {
+    return attempts < 2 || (attempts == 2 && q == 5 && enabled == 1);
+}

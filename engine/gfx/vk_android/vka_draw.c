@@ -2416,7 +2416,8 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                 src59->desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER &&
                 src59->dim == 1 && !src59->elem &&
                 VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_NATIVE_V59", 1) == 1 &&
-                (frame59 != vka_frame() || attempts59 < 2)) {
+                (frame59 != vka_frame() || crash62_budget(vka_rs_q, attempts59,
+                    VKA_ENV("DM_VK_CRASH_THIRD_V62", 1)))) {
                 if (frame59 != vka_frame()) { frame59 = vka_frame(); attempts59 = 0; }
                 ++attempts59;
                 vka_rp_end();
@@ -2425,6 +2426,14 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                 vka_barrier(g_cb);
                 static unsigned counts59[2];
                 unsigned ok59 = !!g_native59.view, count59 = ++counts59[ok59];
+                if (attempts59 == 3) {
+                    static unsigned counts62[2];
+                    unsigned count62 = ++counts62[ok59];
+                    if (count62 <= 4 || !(count62 % 300))
+                        VLOG("FG-V62 third: shader=%016llx binding=%u active=%u total=%u frame=%llu",
+                             (unsigned long long)s->key, (unsigned)src59->binding, ok59, count62,
+                             (unsigned long long)frame59);
+                }
                 if (count59 <= 4 || !(count59 % 300))
                     VLOG("FG-V59 native: shader=%016llx binding=%u active=%u total=%u frame=%llu q=%u",
                          (unsigned long long)s->key, (unsigned)src59->binding, ok59, count59,
