@@ -41,3 +41,10 @@ static inline int crash55_retry(unsigned long long key, unsigned q, unsigned w, 
            q == 8 && w == 1280 && h == 720 &&
            fmt == 44 && flags == 8 && copied && retries < 2;
 }
+
+// Only the pixel readers seen alternating on the same scene color in V58.
+static inline int crash59_reader(unsigned long long key, unsigned stage, unsigned q, unsigned scaled) {
+    return stage == 1 && q == 8 && scaled == 1 &&
+           (key == 0x513b3ecfcd04da99ULL || key == 0x49addb0c7f23176fULL ||
+            key == 0x7cd8694964f9f97eULL || key == 0xec7765177d3604eaULL);
+}

@@ -1913,6 +1913,8 @@ typedef struct {
     VkFormat fmt[3];
 } scene_reads;
 static scene_reads g_shrine36;
+// Per walk, never store the temporary descriptor in the texture memo.
+static struct { VkImageView view; VkFormat fmt; int id; unsigned binding; } g_native59;
 static unsigned g_ground37_layout;
 // Map bindings to the same three scene images for both terrain variants.
 static int scene_index(unsigned layout, unsigned b) {
@@ -2010,6 +2012,16 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: case VK_DESCRIPTOR_TYPE_SAMPLER: case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; uint64_t ti_ = g_prof ? cntvct() : 0;
             VkImageView v = VK_NULL_HANDLE; VkSampler s = VK_NULL_HANDLE; VkImageLayout lay = VK_IMAGE_LAYOUT_GENERAL;
+            if (g_native59.view && st == 1 && r[i].what == VKA_R_TEX &&
+                r[i].binding == g_native59.binding && r[i].tid == g_native59.id &&
+                r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+                if (r[i].sid) s = vka_samp_id_rec(r[i].sid, g_native59.fmt);
+                if (!s) s = vka_samp_default();
+                *ii = (VkDescriptorImageInfo){s, g_native59.view, lay};
+                w->pImageInfo = ii;
+                if (rs26.data) rs26_input(st, sh, &r[i]);
+                break;
+            }
             // do not memoize a snapshot as the guest texture.
             if (g_shrine36.mask && st == 1 && !storage && r[i].desc != VK_DESCRIPTOR_TYPE_SAMPLER &&
                 !r[i].elem && r[i].dim == 1) {
@@ -2107,6 +2119,7 @@ static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE], has_rw_img; char why[VKA_NS
 static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     uint64_t t0_ = g_prof ? cntvct() : 0;
     vka_texu_elem = g_draw_env_snapshot ? g_draw_texu_elem : VKA_ENV("DM_VK_TEXU_ELEM", 1);   // see vka_bind.h (live, A/B)
+    g_native59.view = VK_NULL_HANDLE;
     if (vka_rs_on()) memset(g_rsx, 0, sizeof g_rsx);   // (rs_fetch_fix sets it for the walk's draw or dispatch)
     g_wk.has_rw_img = 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
@@ -2374,6 +2387,7 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                       VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_SPLIT_V54", 1) &&
                       crash54_layout(r);
         unsigned mask54 = 0;
+        const vka_res *src59 = NULL;
         for (int pass = 0; pass < 2; pass++) {
             ns = nu = 0; same = 1; w = h = 0;
             for (int i = 0; i < n; i++) {
@@ -2381,6 +2395,7 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                 if ((i && r[i - 1].binding == r[i].binding) || (i + 1 < n && r[i + 1].binding == r[i].binding)) continue;                       // an array of textures: read without the helper
                 if (!vkrs_fb_has(&s->rs_fb, r[i].binding)) continue;                                                                                // only sampled by normalized coordinates: right at any scale (#703)
                 vka_img *im = vka_tex_id_img(r[i].tid, g_cb); if (!im) continue;
+                if (!pass && st == 1 && im->rsc) src59 = &r[i];
                 if (split54 && im->rsc && i >= 6 && i < 12) mask54 |= 1u << (i - 6);
                 if (pass && s->key == 0x513b3ecfcd04da99ULL && VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1) {
                     static unsigned notes55;
@@ -2393,6 +2408,33 @@ static void rs_fetch_fix(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
                 if (im->rsc) { ns++; if (w && (w != im->w || h != im->h)) same = 0; w = im->w; h = im->h; } else nu++;
             }
             if (pass || !ns || !nu) break;
+            // One private native read instead of resizing the live target twice.
+            // Keep the ordinary V58 fallback if the view or copy is unsupported.
+            static uint64_t frame59;
+            static unsigned attempts59;
+            if (src59 && crash59_reader(s->key, st, vka_rs_q, ns) &&
+                src59->desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER &&
+                src59->dim == 1 && !src59->elem &&
+                VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1 && VKA_ENV("DM_VK_CRASH_NATIVE_V59", 1) == 1 &&
+                (frame59 != vka_frame() || attempts59 < 2)) {
+                if (frame59 != vka_frame()) { frame59 = vka_frame(); attempts59 = 0; }
+                ++attempts59;
+                vka_rp_end();
+                vka_barrier(g_cb);
+                g_native59.view = vka_shrine36_copy(src59->tid, 6, g_cb, &g_native59.fmt);
+                vka_barrier(g_cb);
+                static unsigned counts59[2];
+                unsigned ok59 = !!g_native59.view, count59 = ++counts59[ok59];
+                if (count59 <= 4 || !(count59 % 300))
+                    VLOG("FG-V59 native: shader=%016llx binding=%u active=%u total=%u frame=%llu",
+                         (unsigned long long)s->key, (unsigned)src59->binding, ok59, count59,
+                         (unsigned long long)vka_frame());
+                if (ok59) {
+                    g_native59.id = src59->tid;
+                    g_native59.binding = src59->binding;
+                    break;
+                }
+            }
             if (split54 && mask54) {
                 static unsigned notes54;
                 g_rsx[st].split54 = (uint8_t)mask54;
@@ -3702,7 +3744,7 @@ DRAW_STEP int draw_bind(draw_st *c) {
     // DM_VK_INSTANCE: a direct indexed draw of one instance with only vertex and pixel shaders, their base modules and no retyped inputs may join the open run (its
     // instanced pipeline stays bound) or start one (decided at the sets, below)
     VkBuffer i_ib = VK_NULL_HANDLE; VkDeviceSize i_io = 0; VkIndexType i_it = VK_INDEX_TYPE_UINT16;
-    int icand = !g_shrine36.mask && g_inst_on && !mesh && di && !di->ind && !expand && di->instances <= 1 && d->b.base_instance == 0 && sh[1] && !sh[2] && !sh[3] && !sh[4] && !d->rast_discard && !tfc /* a capture is drawn alone */
+    int icand = !g_native59.view && !g_shrine36.mask && g_inst_on && !mesh && di && !di->ind && !expand && di->instances <= 1 && d->b.base_instance == 0 && sh[1] && !sh[2] && !sh[3] && !sh[4] && !d->rast_discard && !tfc /* a capture is drawn alone */
                 && V.vin_dyn && !VI.instance_stream && V.max_vin_bindings > INST_BIND && V.props.limits.maxVertexInputAttributes > INST_LOC   // bounded draw ranges
                 && !(k->vin_u | k->vin_s) && k->fs_variant == DMSH_VK_MOD_BASE && lay->push && vka_enc_on() && inst_ib(di, &i_ib, &i_io, &i_it);
     int ijoin = icand && RUN.open && p == RUN.base.p && DY.valid && DY.pipe == RUN.ipipe && vka_enc_total() == RUN.mark && inst_same_draw(&RUN.base, i_ib, i_io, i_it, di, d);

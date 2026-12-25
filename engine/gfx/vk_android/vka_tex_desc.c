@@ -1226,10 +1226,11 @@ typedef struct {
     VkFormat fmt;
     VkComponentMapping map;
 } shrine36_slot;
-static shrine36_slot g_shrine36_slots[6];
+static shrine36_slot g_shrine36_slots[7]; // last slot reserved for Crash 4 native reads
 VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkFormat *actual);
 VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkFormat *actual) {
-    if (slot >= 6 || id <= 0) return VK_NULL_HANDLE;
+    if (slot > 6 || id <= 0) return VK_NULL_HANDLE;
+    const int native59 = slot == 6;
     pthread_mutex_lock(&g_tmu);
     treg_ent e = *treg_lookup(id);
     pthread_mutex_unlock(&g_tmu);
@@ -1243,7 +1244,16 @@ VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkForma
         im->levels != 1 || im->layers != 1 || im->samples > 1 || im->base || im->lvk ||
         !(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
         return VK_NULL_HANDLE;
-    if (slot >= 3 && im->f.vk != (slot == 5 ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM))
+    if (native59) {
+        VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                    VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if (!im->rsc || !im->gpu_owned || im->par || im->nkids || im->samples != 1 ||
+            im->d.width != 1280 || im->d.height != 720 || im->d.flags != 8 ||
+            im->w != 2560 || im->h != 1440 || im->f.vk != VK_FORMAT_B8G8R8A8_UNORM ||
+            (feats(im->f.vk) & need) != need || view_fmt(&e, im).view != im->f.vk)
+            return VK_NULL_HANDLE;
+    }
+    if (!native59 && slot >= 3 && im->f.vk != (slot == 5 ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM))
         return VK_NULL_HANDLE;
     const VkFormat fmt = view_fmt(&e, im).view;
     if ((fmt != im->f.vk && fmt != srgb_twin(im->f.vk)) ||
@@ -1253,7 +1263,7 @@ VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkForma
     if (e.has_v && e.v.set_swizzle) map = (VkComponentMapping){swz1(e.v.swz[0]), swz1(e.v.swz[1]), swz1(e.v.swz[2]), swz1(e.v.swz[3])};
     else if (e.t.set_swz) map = (VkComponentMapping){swz1(e.t.swz & 7), swz1(e.t.swz >> 3 & 7),
         swz1(e.t.swz >> 6 & 7), swz1(e.t.swz >> 9 & 7)};
-    const uint32_t w = im->w, h = im->h;
+    const uint32_t w = native59 ? 1280 : im->w, h = native59 ? 720 : im->h;
     shrine36_slot *s = &g_shrine36_slots[slot];
     if (!s->res || s->w != w || s->h != h || s->fmt != fmt || memcmp(&map, &s->map, sizeof map)) {
         csa_res *n = calloc(1, sizeof *n);
@@ -1275,6 +1285,14 @@ VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkForma
         vka_img_barrier(cb, n->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         if (s->res) vka_after(vka_fence_last()+1, csa_free, s->res);
         *s = (shrine36_slot){n,w,h,fmt,map};
+    }
+    if (native59) {
+        VkImageSubresourceLayers sr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        VkImageBlit b = {sr, {{0,0,0}, {2560,1440,1}}, sr, {{0,0,0}, {1280,720,1}}};
+        vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, s->res->img,
+                          VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+        *actual = fmt;
+        return s->res->view;
     }
     VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},
                       {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{0,0,0},{w,h,1}};
