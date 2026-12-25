@@ -25,7 +25,7 @@ static inline unsigned crash51_flags(unsigned flags, unsigned image_bit, int can
 }
 
 // The render scale is expressed in quarters. Reject mismatched blit extents.
-static inline int crash60_supported(unsigned q) { return q == 6 || q == 8; }
+static inline int crash60_supported(unsigned q) { return q == 5 || q == 6 || q == 8; }
 static inline int crash60_source(unsigned q, unsigned w, unsigned h) {
     return crash60_supported(q) && w == 320u * q && h == 180u * q;
 }

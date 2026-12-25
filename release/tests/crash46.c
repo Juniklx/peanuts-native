@@ -42,6 +42,14 @@ int main(void) {
     assert(!crash54_match(0x061ad591fc3baeeeULL,1,14,8));
     assert(!crash54_match(0x061ad591fc3baeeeULL,5,13,8));
     assert(crash54_match(0x061ad591fc3baeeeULL,5,14,6));
+    assert(crash60_source(5,1600,900));
+    assert(!crash60_source(5,1920,1080));
+    assert(!crash60_source(5,1600,720));
+    assert(!crash60_source(5,1280,900));
+    assert(!crash60_source(6,1600,900));
+    assert(crash55_retry(1,5,1280,720,44,8,1,1,1,1));
+    assert(!crash55_retry(1,5,1280,720,44,8,0,0,1,1));
+    assert(!crash59_reader(0x49addb0c7f23176fULL,1,5,2));
     assert(crash60_source(6,1920,1080));
     assert(crash60_source(8,2560,1440));
     assert(!crash60_source(6,2560,1440));
@@ -49,14 +57,14 @@ int main(void) {
     assert(!crash60_source(6,1920,720));
     assert(!crash60_source(6,1280,1080));
     for (unsigned q = 0; q <= 12; ++q) {
-        int supported = q == 6 || q == 8;
+        int supported = q == 5 || q == 6 || q == 8;
         assert(crash54_match(0x061ad591fc3baeeeULL,5,14,q) == supported);
         assert(crash55_retry(0x513b3ecfcd04da99ULL,q,1280,720,44,8,1,0,0,0) == supported);
         assert(!crash55_retry(1,q,1280,720,44,8,1,2,1,1));
         assert(crash59_reader(0x49addb0c7f23176fULL,1,q,1) == supported);
         for (unsigned mask = 0; mask < 64; ++mask)
             for (unsigned slot = 0; slot <= 8; ++slot) {
-                float expected = q == 6 ? 1.5f : 2.f;
+                float expected = q == 5 ? 1.25f : q == 6 ? 1.5f : 2.f;
                 assert(crash54_scale(mask,slot,q) ==
                        (supported && ((mask * 2u) & (1u << slot)) ? expected : 1.f));
             }
