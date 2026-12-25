@@ -46,7 +46,7 @@ static int g_botw_half_v27;
 #include "vka_crash46.h"
 #include "vka_crash51.h"
 static crash46_state g_retry46;
-static int g_crash46, g_crash55;
+static int g_crash46, g_crash55, g_crash57;
 static int rs46_window(const vka_img *im) {
     return g_crash46 && im->d.target == NVN_TEXTURE_TARGET_2D && im->layers == 1 &&
            im->levels == 1 && im->samples == 1 &&
@@ -104,7 +104,9 @@ void vka_rs_init(void) {
     const char *recover46 = getenv("DM_VK_CRASH_RECOVER_V46");
     g_crash46 = q > VKRS_ONE && recover46 && atoi(recover46) == 1;
     const char *retry55 = getenv("DM_VK_CRASH_RETRY_V55");
+    const char *retry57 = getenv("DM_VK_CRASH_RETRY_V57");
     g_crash55 = g_crash46 && (!retry55 || atoi(retry55) == 1);
+    g_crash57 = g_crash55 && (!retry57 || atoi(retry57) == 1);
     if (g_crash46) VLOG("FG-V46 Crash: window recovery armed q=%u", q);
     g_botw_recover31 = vk31_enabled(getenv("DM_VK_BOTW_RECOVER_V31"),getenv("DM_BOTW_FIXED_V30"),getenv("DM_RENDER_SCALE"),q);
     if (g_botw_recover31) VLOG("FG-V31 recovery: armed q=%u",q);
@@ -239,16 +241,20 @@ int rs_set_locked(vka_img *im, VkCommandBuffer cb, int up, int why, int self) {
     if (g_crash55 && !up && why == RS_WHY_FETCH_MIX && im->d.target == NVN_TEXTURE_TARGET_2D &&
         im->layers == 1 && im->levels == 1 && im->samples == 1 && !im->par && !im->nkids) {
         static uint64_t last_frame;
-        static unsigned retries, events;
+        static unsigned retries, events, follow_events;
         uint64_t frame = vka_frame();
         if (last_frame != frame) { last_frame = frame; retries = 0; }
         if (crash55_retry(vka_rs_st.ctx_key, vka_rs_q, im->d.width, im->d.height,
-                          im->f.vk, im->d.flags, blit, retries)) {
+                          im->f.vk, im->d.flags, blit, retries, g_crash57)) {
             // The shader still sees native pixels. Do not blacklist unrelated
             // color attachments or prevent this image from scaling next pass.
             temporary = 3;
             ++retries;
-            if (++events <= 8 || events % 300 == 0)
+            if (vka_rs_st.ctx_key == 0x49addb0c7f23176fULL) {
+                if (++follow_events <= 8 || follow_events % 300 == 0)
+                    VLOG("FG-V57 retry: frame=%llu serial=%llu total=%u", (unsigned long long)frame,
+                         (unsigned long long)im->serial, follow_events);
+            } else if (++events <= 8 || events % 300 == 0)
                 VLOG("FG-V55 retry: frame=%llu serial=%llu total=%u", (unsigned long long)frame,
                      (unsigned long long)im->serial, events);
         }

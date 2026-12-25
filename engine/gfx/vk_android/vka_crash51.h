@@ -33,10 +33,11 @@ static inline float crash54_scale(unsigned mask, unsigned slot) {
     return slot >= 1 && slot <= 6 && (mask & (1u << (slot - 1))) ? 2.0f : 1.0f;
 }
 
-// Only the observed BGRA8 color fetch may retry on its next use as a target.
+// Only the observed BGRA8 color fetches may retry on its next use as a target.
 // Bound repeated image swaps within a frame, retaining the normal fallback.
 static inline int crash55_retry(unsigned long long key, unsigned q, unsigned w, unsigned h,
-                                unsigned fmt, unsigned flags, int copied, unsigned retries) {
-    return key == 0x513b3ecfcd04da99ULL && q == 8 && w == 1280 && h == 720 &&
+                                unsigned fmt, unsigned flags, int copied, unsigned retries, int follow57) {
+    return (key == 0x513b3ecfcd04da99ULL || (follow57 && key == 0x49addb0c7f23176fULL)) &&
+           q == 8 && w == 1280 && h == 720 &&
            fmt == 44 && flags == 8 && copied && retries < 2;
 }
