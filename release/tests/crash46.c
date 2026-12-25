@@ -3,21 +3,31 @@
 #include "../../engine/gfx/vk_android/vka_crash49.h"
 #include "../../engine/gfx/vk_android/vka_crash51.h"
 int main(void) {
-    assert(crash55_retry(0x49addb0c7f23176fULL,8,1280,720,44,8,1,1,1));
-    assert(!crash55_retry(0x49addb0c7f23176fULL,8,1280,720,44,8,1,0,0));
-    assert(!crash55_retry(0x49addb0c7f23176fULL,8,1280,720,44,8,1,2,1));
-    assert(!crash55_retry(0x49addb0c7f23176fULL,8,1280,720,74,8,1,0,1));
-    assert(!crash55_retry(0x49addb0c7f23176fULL,8,1280,720,44,8,0,0,1));
-    assert(!crash55_retry(0,8,1280,720,44,8,1,0,1));
-    assert(crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,8,1,0,0));
-    assert(!crash55_retry(0,8,1280,720,44,8,1,0,0));
-    assert(!crash55_retry(0x513b3ecfcd04da99ULL,6,1280,720,44,8,1,0,0));
-    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,640,720,44,8,1,0,0));
-    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,360,44,8,1,0,0));
-    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,130,8,1,0,0));
-    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,12,1,0,0));
-    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,8,0,0,0));
-    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,8,1,2,0));
+    assert(crash55_retry(0xec7765177d3604eaULL,8,1280,720,44,8,1,0,1,1));
+    assert(crash55_retry(1,8,1280,720,44,8,1,1,1,1));
+    assert(!crash55_retry(0xec7765177d3604eaULL,8,1280,720,44,8,1,0,1,0));
+    assert(!crash55_retry(0,8,1280,720,44,8,1,0,1,1));
+    assert(!crash55_retry(1,8,1280,720,44,8,1,2,1,1));
+    assert(!crash55_retry(1,8,1280,720,44,8,0,0,1,1));
+    assert(!crash55_retry(1,8,1280,720,130,8,1,0,1,1));
+    assert(!crash55_retry(1,6,1280,720,44,8,1,0,1,1));
+    assert(!crash55_retry(1,8,1280,720,44,12,1,0,1,1));
+    assert(!crash55_retry(1,8,640,720,44,8,1,0,1,1));
+    assert(crash55_retry(0x49addb0c7f23176fULL,8,1280,720,44,8,1,1,1,0));
+    assert(!crash55_retry(0x49addb0c7f23176fULL,8,1280,720,44,8,1,0,0,0));
+    assert(!crash55_retry(0x49addb0c7f23176fULL,8,1280,720,44,8,1,2,1,0));
+    assert(!crash55_retry(0x49addb0c7f23176fULL,8,1280,720,74,8,1,0,1,0));
+    assert(!crash55_retry(0x49addb0c7f23176fULL,8,1280,720,44,8,0,0,1,0));
+    assert(!crash55_retry(0,8,1280,720,44,8,1,0,1,0));
+    assert(crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,8,1,0,0,0));
+    assert(!crash55_retry(0,8,1280,720,44,8,1,0,0,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,6,1280,720,44,8,1,0,0,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,640,720,44,8,1,0,0,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,360,44,8,1,0,0,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,130,8,1,0,0,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,12,1,0,0,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,8,0,0,0,0));
+    assert(!crash55_retry(0x513b3ecfcd04da99ULL,8,1280,720,44,8,1,2,0,0));
     assert(crash54_match(0x061ad591fc3baeeeULL,5,14,8));
     assert(!crash54_match(0x061ad591fc3baeefULL,5,14,8));
     assert(!crash54_match(0x061ad591fc3baeeeULL,1,14,8));
