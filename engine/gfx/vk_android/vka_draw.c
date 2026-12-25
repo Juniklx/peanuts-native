@@ -219,6 +219,7 @@ static struct {
     int swrite;                                          // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim)
     int bar_pending;                                     // a game barrier came inside the pass and was taken there (vka_rp_game_barrier): the draws after it are checked (bar_hazard)
     int rt_cont, dread, dloop;                           // SET_RT continued the pass; a draw of the pass sampled its depth attachment; a draw of the pass entered a depth feedback loop (V.fb_loop)   // dloop
+    int tracked65, keep65;
     int dwrote;                                          // the pass wrote its depth / stencil attachment (a draw, a clear in it, a CLEAR load op): a draw sampling it ends the pass first (vka_dfeed_split)
     int oqsys;                                           // a draw of the pass announced the feedback loop for an occlusion query (DM_VK_OQ_SYSMEM, vka_oqsys.h)
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; VkBuffer zb; VkDeviceSize zo; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end   // zb is the staging buffer of a depth texture drawn through a colour view (zrt_attach)
@@ -619,6 +620,7 @@ static int rp_area_fits(const p_scissor *sc, int has_sc, const vka_dstate *d, co
 #include "vka_drs29.inc"
 #include "vka_crash49.h"
 #include "vka_crash51.h"
+#include "vka_crash65.h"
 int vka_crash49_window(const p_set_rt *rt) {
     if (!rt || rt->n != 1 || !rt->depth || !rt->color[0] || vka_rs_q <= VKRS_ONE) return 0;
     const nvn_texdesc *c = &rt->color[0]->d, *z = &rt->depth->d;
@@ -762,6 +764,7 @@ static int rp_keeps_color_store(uint8_t rmask, uint8_t img_mask) {
 }
 
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
+static struct { unsigned passes, draws, depth, stencil, keep, feedback, cont, after_read; } stats65;
 static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], int same_targets) {   // share the draw's target comparison
     uint8_t rmask = 0; int rw_img = walk_has_rw_img();
     if (R.on) {
@@ -907,6 +910,22 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     fbl_pass_begin();   // the feedback loop state set again at the pass's first draw: Turnip takes a pass out of tile memory when the state is set inside it
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = R.area, .layerCount = layers, .colorAttachmentCount = (uint32_t)n, .pColorAttachments = ca,
                           .pDepthAttachment = dp, .pStencilAttachment = sp};
+    if (R.rsc && R.samples == 1 && R.layers == 1 &&
+        crash65_target(vka_rs_q, R.full_w, R.full_h, R.ncolor, R.cf[0], R.df, R.sf) &&
+        VKA_ENV("DM_VK_CRASH_RECOVER_V46", 0) == 1) {
+        R.tracked65 = 1;
+        R.keep65 = VKA_ENV("DM_VK_CRASH_STENCIL_V65", 1) == 1;
+        static uint64_t last65;
+        uint64_t now65 = vka_frame();
+        if (stats65.passes && now65 - last65 >= 300) {
+            VLOG("FG-V65 HDR: frame=%llu enabled=%d passes=%u draws=%u depth=%u stencil=%u keepOnly=%u feedback=%u continued=%u afterRead=%u",
+                 (unsigned long long)now65, R.keep65, stats65.passes, stats65.draws, stats65.depth,
+                 stats65.stencil, stats65.keep, stats65.feedback, stats65.cont, stats65.after_read);
+            memset(&stats65, 0, sizeof stats65);
+        }
+        if (!stats65.passes) last65 = now65;
+        ++stats65.passes;
+    }
     if (vka_gp_active) {   // DM_VK_GPUPROF: what the pass is, for the step it ends
         char b[96]; size_t bn = (size_t)snprintf(b, sizeof b, "%ux%ux%u", w, h, layers);
         for (int i = 0; i < n && bn < sizeof b; i++) if (ca[i].imageView) bn += (size_t)snprintf(b + bn, sizeof b - bn, " c%d:%d%s", i, R.cf[i], ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
@@ -2648,10 +2667,15 @@ static int depth_sampled(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
 static int depth_writes_d(const vka_dstate *d) {
     return !d->rast_discard && R.df != VK_FORMAT_UNDEFINED && d->ds.dt && d->ds.dw;
 }
+static inline uint32_t stencil_mask65(const vka_dstate *d, int back) {
+    if (!R.keep65 || !d->ds.st) return d->st_wmask[back];
+    return back ? crash65_mask(d->st_wmask[1], d->ds.fail_b, d->ds.zpass_b, d->ds.zfail_b)
+                : crash65_mask(d->st_wmask[0], d->ds.fail_f, d->ds.zpass_f, d->ds.zfail_f);
+}
 // Draw writes the active depth or stencil attachment (for R.dread hazard tracking).
 static int depth_writes(const vka_dstate *d) {
     int hs = R.sf != VK_FORMAT_UNDEFINED;
-    return depth_writes_d(d) || (!d->rast_discard && hs && d->ds.st && (d->st_wmask[0] || d->st_wmask[1]));
+    return depth_writes_d(d) || (!d->rast_discard && hs && d->ds.st && (stencil_mask65(d,0) || stencil_mask65(d,1)));
 }
 // Log once per fragment shader when a simultaneous depth read+write draw keeps the pass open instead of setting R.dread.
 static void dloop_keep_note(const vka_shader *fs) {
@@ -3670,6 +3694,11 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
         int dw_ = depth_writes(d);
         vka_dread_act act = vka_dloop_action(ds, dw_d, V.fb_loop, VKA_ENV("DM_VK_DLOOP_KEEP", 0));
         int dfs = !(ds && R.rt_cont) && !(dw_ && R.dread) && vka_dfeed_split(ds, R.dwrote, act, VKA_ENV("DM_VK_DEPTH_FEEDBACK_SPLIT", 1));   // the depth it samples was written in this pass
+        if (R.tracked65) {
+            if (dfs) ++stats65.feedback;
+            else if (ds && R.rt_cont) ++stats65.cont;
+            else if (dw_ && R.dread) ++stats65.after_read;
+        }
         if (dfs) dfeed_note(sh[1]);
         if ((ds && R.rt_cont) || (dw_ && R.dread) || dfs) vka_rp_end();
         else {
@@ -3696,12 +3725,21 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
         vka_dread_act act = vka_dloop_action(1, depth_writes_d(d), V.fb_loop, VKA_ENV("DM_VK_DLOOP_KEEP", 0));   // R.dloop / DM_VK_DLOOP_KEEP
         // a pass just begun with a depth / stencil clear (its load op or a late clear) whose first draw samples that depth: the clear is ended first (vka_dfeed_split)
         if (vka_dfeed_split(1, R.dwrote, act, VKA_ENV("DM_VK_DEPTH_FEEDBACK_SPLIT", 1))) {
+            if (R.tracked65) ++stats65.feedback;
             dfeed_note(sh[1]); vka_rp_end();
             if (!rp_begin(rt, has_rt, sc, has_sc, d, sh, 0)) { g_skipped++; return 0; }
         }
 
         if (act == VKA_DREAD_KEEP) { if (V.fb_loop) R.dloop = 1; dloop_keep_note(sh[1]); }
         else R.dread = 1;
+    }
+    if (R.tracked65 && !d->rast_discard) {
+        ++stats65.draws;
+        if (depth_writes_d(d)) ++stats65.depth;
+        if (d->ds.st && (d->st_wmask[0] || d->st_wmask[1])) {
+            if (stencil_mask65(d,0) || stencil_mask65(d,1)) ++stats65.stencil;
+            else ++stats65.keep;
+        }
     }
     if (depth_writes(d)) R.dwrote = 1;   // (vka_dfeed_split)
     if (!R.swrite && draw_writes(sh, d)) R.swrite = 1;   // (a game barrier in this pass from now on ends it: vka_rp_game_barrier)
@@ -3940,7 +3978,7 @@ DRAW_STEP int draw_dyn(draw_st *c) {
       DY_SET(sop, so, (vk.vkCmdSetStencilOp(g_cb, VK_STENCIL_FACE_FRONT_BIT, so[0], so[1], so[2], so[3]), vk.vkCmdSetStencilOp(g_cb, VK_STENCIL_FACE_BACK_BIT, so[4], so[5], so[6], so[7]))); }
     #undef SOP
     #undef SCMP
-    { uint32_t sm[6] = {d->st_vmask[0], d->st_vmask[1], d->st_wmask[0], d->st_wmask[1], d->st_ref[0], d->st_ref[1]};
+    { uint32_t sm[6] = {d->st_vmask[0], d->st_vmask[1], stencil_mask65(d,0), stencil_mask65(d,1), d->st_ref[0], d->st_ref[1]};
       DY_SET(smask, sm, (vk.vkCmdSetStencilCompareMask(g_cb, VK_STENCIL_FACE_FRONT_BIT, sm[0]), vk.vkCmdSetStencilCompareMask(g_cb, VK_STENCIL_FACE_BACK_BIT, sm[1]),
                          vk.vkCmdSetStencilWriteMask(g_cb, VK_STENCIL_FACE_FRONT_BIT, sm[2]), vk.vkCmdSetStencilWriteMask(g_cb, VK_STENCIL_FACE_BACK_BIT, sm[3]),
                          vk.vkCmdSetStencilReference(g_cb, VK_STENCIL_FACE_FRONT_BIT, sm[4]), vk.vkCmdSetStencilReference(g_cb, VK_STENCIL_FACE_BACK_BIT, sm[5]))); }

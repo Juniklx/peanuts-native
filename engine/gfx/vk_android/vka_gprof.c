@@ -168,7 +168,7 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
     if (g_state == 0) {
         int every = VKA_ENV("DM_VK_GPUPROF", -1);
         auto64 = every == -1 && seen64 && crash64_due(frame, seen64, g_last_frame, samples64) &&
-                 VKA_ENV("DM_VK_CRASH_GPU_V64", 1) == 1;
+                 VKA_ENV("DM_VK_CRASH_GPU_V64", 0) == 1;
         if (auto64) every = CRASH64_INTERVAL;
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
         g_state = 1; g_frame = g_last_frame = frame; g_n = 0; vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
