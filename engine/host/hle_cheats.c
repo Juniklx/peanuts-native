@@ -792,7 +792,55 @@ static int cond_met(unsigned cond, uint64_t got, uint64_t want) {
 
 // One pass of cheat c; the VM state is whatever the caller reset. Returns -1 when the cheat killed itself (its
 // word-boundary verdicts already marked it broken at load; a skip over a shuffled word could still fail here)
+#ifdef __ANDROID__
+extern int fg_crash_chain(uintptr_t p, const uint32_t *offsets, int count, uint32_t value);
+// Match complete programs including buttons and constants. Other codes
+// continue through the ordinary VM with unchanged guest limits.
+static int fg_crash_run(cheat_t *c) {
+    if (g_dry || strcmp(g_build, "E8DB38F170B0149D") || !g_main_mod) return 0;
+    static const struct {
+        uint32_t keys, root, count, off[5], value;
+    } allowed[] = {
+        {0, 0x07b023d0, 3, {0,32,0x348}, 0},
+        {2, 0x07b023d0, 5, {0,32,56,8,0x9c}, 0x43c80000},
+        {0, 0x07b023d0, 5, {0,32,512,48,0x170}, 3},
+        {192, 0x07b023d0, 5, {0,32,512,48,0x170}, 2},
+        {0, 0x07aee560, 4, {128,176,128,0x5c0}, 0},
+        {0x8040, 0x07b023d0, 4, {0,32,576,0x3e0}, 999}
+    };
+    static unsigned hits[6], misses[6];
+    for (unsigned i = 0; i < sizeof allowed / sizeof allowed[0]; ++i) {
+        const uint32_t *a = c->ins;
+        uint32_t keys = allowed[i].keys, n = allowed[i].count;
+        if (c->nins != (int)(2*n+5+(keys ? 2 : 0))) continue;
+        if (keys && (*a++ != (0x80000000u | keys) || c->ins[c->nins-1] != 0x20000000)) continue;
+        if (a[0] != 0x580a0000 || a[1] != allowed[i].root) continue;
+        a += 2;
+        uint32_t j = 0;
+        for (; j < n; ++j, a += 2)
+            if (a[0] != (j+1 == n ? 0x780a0000u : 0x580a1000u) || a[1] != allowed[i].off[j]) break;
+        if (j != n || a[0] != 0x640a0000 || a[1] || a[2] != allowed[i].value) continue;
+        if ((g_held & keys) != keys) return 1;
+        uint64_t root = 0;
+        int rc = mem_read(region_base(0) + allowed[i].root, 8, &root) ? -2 :
+            fg_crash_chain(root, allowed[i].off, (int)n, allowed[i].value);
+        if (rc) {
+            cheat_fail(c, "follow pointer chain", region_base(0) + allowed[i].root, "Crash object unavailable");
+            if (++misses[i] == 1 || misses[i] % 600 == 0)
+                LOG("FG-V66 cheats: id=%u unresolved=%d misses=%u writes=%u", i+1, rc, misses[i], hits[i]);
+        } else if (++hits[i] == 1 || hits[i] % 600 == 0) {
+            LOG("FG-V66 cheats: id=%u writes=%u", i+1, hits[i]);
+        }
+        return 1;
+    }
+    return 0;
+}
+#endif
+
 static int vm_run(cheat_t *c) {
+#ifdef __ANDROID__
+    if (fg_crash_run(c)) return 0;
+#endif
     const uint32_t *ins = c->ins; int nins = c->nins;
     int idx = 0, depth = 0;   // like the reference Execute: one instruction pointer, one conditional depth
     long steps = 0;

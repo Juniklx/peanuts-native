@@ -69,10 +69,69 @@ static uint32_t align_of(size_t n, uint32_t a) {
 // builds use it instead of Scudo) keeps an 8-byte size class at 8-byte alignment; Unreal's FMemory promises 16 for every size, and PhysX's foundation allocator refuses a
 // pointer that is not 16-aligned (returns null). Every size class from 16 up is a multiple of 16 in both allocators, so a size of at least 16 gets 16-aligned memory
 static size_t malloc16_size(size_t n) { return n < 16 ? 16 : n; }   // #455
+#ifdef __ANDROID__
+#include <strings.h>
+// The Crash 4 profile places Unreal objects outside the Switch address space.
+// Keep only live allocations, independent of allocator metadata. A full bucket
+// drops the new entry rather than guessing ownership. Never expand where_get.
+typedef struct { uintptr_t base; size_t bytes; } fg_block;
+enum { FG_BUCKETS = 65536, FG_WAYS = 24 };
+static fg_block (*fg_live)[FG_WAYS];
+static pthread_mutex_t fg_lock = PTHREAD_MUTEX_INITIALIZER;
+static void fg_start(void) {
+    const char *dir = getenv("DM_CHEATS");
+    if (!dir || !*dir || strncasecmp(dm_main_build(), "e8db38f170b0149d", 16) || fg_live) return;
+    fg_live = calloc(FG_BUCKETS, sizeof *fg_live);
+    LOG("FG-V66 cheats: Crash Unreal tracking %s", fg_live ? "on" : "unavailable");
+}
+static fg_block *fg_bucket(uintptr_t p) {
+    return fg_live[(((uint64_t)p >> 4) * UINT64_C(11400714819323198485)) >> 48];
+}
+static size_t fg_record(void *ptr, size_t bytes) {
+    if (!fg_live || !ptr) return 0;
+    uintptr_t p = (uintptr_t)ptr;
+    fg_block *b = fg_bucket(p);
+    size_t old = 0;
+    dm_host_mutex_lock(&fg_lock);
+    for (int i = 0; i < FG_WAYS; ++i) {
+        if (bytes ? !b[i].base : b[i].base == p) {
+            old = b[i].bytes;
+            b[i] = (fg_block){bytes ? p : 0, bytes};
+            break;
+        }
+    }
+    pthread_mutex_unlock(&fg_lock);
+    return old;
+}
+// A nonzero result identifies the first unresolved link. No writes after
+// a missing link, including nulls during level transitions. Pin allocation
+// lifetimes through the final copy. Only exact allocation bases qualify.
+int fg_crash_chain(uintptr_t p, const uint32_t *offsets, int count, uint32_t value);
+int fg_crash_chain(uintptr_t p, const uint32_t *offsets, int count, uint32_t value) {
+    if (!fg_live || count < 1 || count > 5) return -1;
+    int rc = 0;
+    dm_host_mutex_lock(&fg_lock);
+    for (int k = 0; k < count; ++k) {
+        fg_block *b = fg_bucket(p);
+        size_t off = offsets[k], width = k+1 == count ? 4 : sizeof p;
+        int i = 0;
+        while (i < FG_WAYS && b[i].base != p) ++i;
+        if (!p || i == FG_WAYS || off + width > b[i].bytes) { rc = k+1; break; }
+        if (k+1 == count) memcpy((void *)(p+off), &value, sizeof value);
+        else memcpy(&p, (const void *)(p+off), sizeof p);
+    }
+    pthread_mutex_unlock(&fg_lock);
+    return rc;
+}
+#else
+#define fg_start() ((void)0)
+static inline size_t fg_record(void *ptr, size_t bytes) { (void)ptr; (void)bytes; return 0; }
+#endif
+
 static void *alloc(size_t n, uint32_t a) {
     a = align_of(n, a);   // #236
     void *p = a == 16 ? plat_zone_malloc(g_zone, malloc16_size(n)) : plat_zone_memalign(g_zone, a, n ? n : 1);   // #455
-    if (p) used((int64_t)plat_malloc_size(p));
+    if (p) { used((int64_t)plat_malloc_size(p)); fg_record(p, n); }
     return p;
 }
 // DM_UE_FREE_CHECK=1 (diagnostic): a block freed or moved by realloc while it holds the source of a live MapMemory (a thread stack moved into the stack region) is logged with
@@ -85,15 +144,24 @@ static void check_freed(void *p, const char *how) {
     if (dm_map_source_overlap((uint64_t)(uintptr_t)p, sz, &s, &n)) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 32)
         LOG("[RED] Unreal heap: block %p +%#llx %s while it holds the source of a live MapMemory (%#llx +%#llx): its UnmapMemory will copy a stack over it", p, (unsigned long long)sz, how, (unsigned long long)s, (unsigned long long)n); }
 }
-static void release(void *p) { if (p) { check_freed(p, "freed"); used(-(int64_t)plat_malloc_size(p)); plat_zone_free(g_zone, p); } }
+static void release(void *p) { if (p) { fg_record(p, 0); check_freed(p, "freed"); used(-(int64_t)plat_malloc_size(p)); plat_zone_free(g_zone, p); } }
 static void *realloc_aligned(void *p, size_t n, uint32_t a) {
     if (!p) return alloc(n, a);
     if (!n) { release(p); return NULL; }
     size_t old = plat_malloc_size(p);
     if (free_check()) check_freed(p, "reallocated");
     a = align_of(n, a);   // #236
-    if (a == 16) { void *q = plat_zone_realloc(g_zone, p, malloc16_size(n)); if (q) used((int64_t)plat_malloc_size(q) - (int64_t)old); return q; }   // #455
-    if (!((uintptr_t)p & (a - 1)) && old >= n) return p;
+    if (a == 16) {
+        size_t prev = fg_record(p, 0);
+        void *q = plat_zone_realloc(g_zone, p, malloc16_size(n));
+        if (q) { fg_record(q, n); used((int64_t)plat_malloc_size(q) - (int64_t)old); }
+        else if (prev) fg_record(p, prev);
+        return q;
+    }
+    if (!((uintptr_t)p & (a - 1)) && old >= n) {
+        if (fg_record(p, 0)) fg_record(p, n);
+        return p;
+    }
     void *q = alloc(n, a); if (!q) return NULL;
     memcpy(q, p, old < n ? old : n); release(p); return q;
 }
@@ -189,6 +257,7 @@ static void fill(const uint8_t *vtable, int L, const char *what) {
     g_vt[k_lay[L].free_] = (void *)m_Free;
     g_vt[k_lay[L].quantize] = s32 ? (void *)m_QuantizeSize32 : (void *)m_QuantizeSize; g_vt[k_lay[L].get_size] = s32 ? (void *)m_GetAllocationSize32 : (void *)m_GetAllocationSize;
     for (int s = 0; s < 6 && k_lay[L].nothing[s]; s++) g_vt[k_lay[L].nothing[s]] = (void *)m_Nothing;
+    fg_start();
     g_zone = plat_zone_create("guest Unreal heap"); g_what = what;
 }
 
