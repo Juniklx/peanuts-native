@@ -81,9 +81,13 @@ static _Atomic(uint32_t *) fg_live;
 static uint32_t fg_free, fg_next = 1, fg_dropped;
 static fg_block *fg_slabs[128];
 static pthread_mutex_t fg_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uintptr_t fg_wanted;
+static uintptr_t fg_root, fg_route[5];
+static void fg_mask_install(void);
 static void fg_start(void) {
     const char *dir = getenv("DM_CHEATS");
     if (!dir || !*dir || strncasecmp(dm_main_build(), "e8db38f170b0149d", 16) || fg_live) return;
+    fg_mask_install();
     fg_live = calloc(FG_BUCKETS, sizeof *fg_live);
     LOG("FG-V68 cheats: Crash Unreal tracking %s", fg_live ? "on" : "unavailable");
 }
@@ -132,6 +136,10 @@ static size_t fg_record(void *ptr, size_t bytes) {
                     uint32_t id = *link;
                     *link = b->next;
                     old = b->bytes;
+                    if (atomic_load(&fg_wanted)) {
+                        for (int j = 0; j < 5; ++j)
+                            if (fg_route[j] >= p && fg_route[j]-p < old) atomic_store(&fg_wanted, 0);
+                    }
                     b->next = fg_free;
                     fg_free = id;
                     break;
@@ -172,6 +180,90 @@ static int fg_path(uintptr_t p, const uint32_t *offsets, int count, uintptr_t *p
     }
     return 0;
 }
+// Crash 4 1.2. Use the mask component's own update, on the game's thread.
+// The exit path uses the actor at +0x178 when the byte at +0x170 is >= 2.
+// Writing a level alone leaves that actor absent. Never write either field.
+#include <time.h>
+typedef void (*fg_tick_fn)(void *, float, unsigned, void *);
+typedef int (*fg_grant_fn)(void *, unsigned, unsigned);
+static fg_tick_fn fg_tick;
+static fg_grant_fn fg_grant;
+static unsigned fg_level;
+static uint64_t fg_expiry;
+static uint64_t fg_clock(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+static void fg_mask_tick(void *self, float delta, unsigned kind, void *tick) {
+    fg_tick(self, delta, kind, tick);
+    if (atomic_load(&fg_wanted) != (uintptr_t)self) return;
+    // Revalidate the full path after the original tick. Do not call game
+    // functions under the allocator lock: spawning an actor allocates.
+    static const uint32_t route[] = {0, 32, 512, 48, 0x170};
+    uintptr_t current[5] = {0};
+    unsigned level = 0, before = 0;
+    uint64_t now = fg_clock();
+    dm_host_mutex_lock(&fg_lock);
+    if (atomic_load(&fg_wanted) == (uintptr_t)self) {
+        atomic_store(&fg_wanted, 0);
+        if (now && now <= fg_expiry && !fg_path(fg_root, route, 5, current) &&
+            !memcmp(current, fg_route, sizeof current) &&
+            current[4] == (uintptr_t)self + 0x170) {
+            before = *((uint8_t *)self + 0x170);
+            if (before < fg_level) level = fg_level;
+        }
+    }
+    pthread_mutex_unlock(&fg_lock);
+    if (!level) return;
+    int result = fg_grant(self, level, 0);
+    LOG("FG-V69 mask: native request=%u from=%u accepted=%d", level, before, result & 1);
+}
+static void fg_mask_install(void) {
+    for (int i = 0; i < g_nmod; ++i) {
+        module_t *m = &g_mod[i];
+        if (strcmp(m->name, "main") || strcasecmp(m->build_id, "e8db38f170b0149d7040d492e66825b3")) continue;
+        const size_t slot = 0x66460a0;
+        if (m->text_end <= 0xc04864 || slot < m->data_off || m->size < slot + sizeof(uintptr_t)) break;
+        uintptr_t *entry = (uintptr_t *)(m->base + slot);
+        if (*entry != (uintptr_t)(m->base + 0xc02ed0)) break;
+        fg_tick = (fg_tick_fn)*entry;
+        fg_grant = (fg_grant_fn)(m->base + 0xc04560);
+        *entry = (uintptr_t)fg_mask_tick;
+        LOG("FG-V69 mask: native grant ready");
+        return;
+    }
+    LOG("[RED] FG-V69 mask: incompatible component, no mask changes");
+}
+// Called with fg_lock held. One request per L+R press. A timed level 3
+// can renew only when it has expired, with a retry limit for refused grants.
+static int fg_mask_request(unsigned id, unsigned level, uintptr_t root,
+                           uintptr_t *path, uint64_t frame, int state) {
+    static uint64_t last[2];
+    static int held;
+    if (id == 3 && (state || frame != last[1]+1)) held = 0;
+    if (id == 3) last[1] = frame;
+    if (state) {
+        if (state != 51 && fg_level == level) atomic_store(&fg_wanted, 0);
+        return state;
+    }
+    if (!fg_tick) return 60;
+    if (id == 3 && held) return 61;
+    if (id == 3) held = 1;
+    if (id == 2 && last[0] && frame-last[0] < 120) return 62;
+    unsigned old = *(uint8_t *)path[4];
+    if (old >= level) return 53;
+    uint64_t now = fg_clock();
+    if (!now) return 63;
+    if (id == 2) last[0] = frame;
+    fg_root = root;
+    memcpy(fg_route, path, sizeof fg_route);
+    fg_level = level;
+    fg_expiry = now + 150000000ull;
+    atomic_store(&fg_wanted, path[4]-0x170);
+    LOG("FG-V69 mask: queued level=%u from=%u", level, old);
+    return 64;
+}
 typedef struct { uintptr_t path[8]; uint64_t frame; unsigned stable; } fg_window;
 static fg_window fg_windows[6];
 int fg_crash_chain(uintptr_t player, uintptr_t p, const uint32_t *offsets, int count,
@@ -193,12 +285,14 @@ int fg_crash_chain(uintptr_t player, uintptr_t p, const uint32_t *offsets, int c
     w->frame = frame;
     if (!rc && w->stable < 30) { ++w->stable; rc = 50; }
     if (!rc && !pressed) rc = 51;
-    if (!rc) {
+    if (id == 2 || id == 3) {
+        rc = count == 5 ? fg_mask_request(id, value, p, path+3, frame, rc) : -1;
+    } else if (!rc) {
         uint32_t *dst = (uint32_t *)path[2+count];
         uint32_t old = __atomic_load_n(dst, __ATOMIC_RELAXED);
-        // Reject implausible counters, invalid mask states and non-finite velocity.
+        // Reject implausible counters, and non-finite velocity.
         if ((id == 0 && old > 8) || (id == 1 && (old & 0x7fffffff) >= 0x7f800000) ||
-            ((id == 2 || id == 3) && old > 3) || (id >= 4 && old > 9999)) rc = 52;
+            (id >= 4 && old > 9999)) rc = 52;
         else if (old == value) rc = 53;
         else if (!__atomic_compare_exchange_n(dst, &old, value, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) rc = 54;
     }
