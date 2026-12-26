@@ -85,7 +85,7 @@ static void fg_start(void) {
     const char *dir = getenv("DM_CHEATS");
     if (!dir || !*dir || strncasecmp(dm_main_build(), "e8db38f170b0149d", 16) || fg_live) return;
     fg_live = calloc(FG_BUCKETS, sizeof *fg_live);
-    LOG("FG-V67 cheats: Crash Unreal tracking %s", fg_live ? "on" : "unavailable");
+    LOG("FG-V68 cheats: Crash Unreal tracking %s", fg_live ? "on" : "unavailable");
 }
 static fg_block *fg_slot(uint32_t id) {
     return &fg_slabs[id >> FG_SHIFT][id & (FG_SLAB-1)];
@@ -157,26 +157,52 @@ static fg_block *fg_owner(uintptr_t p) {
     }
     return NULL;
 }
-// All links and the entire destination must be inside live game blocks.
-// Return the reason in the tens digit and the one-based step in the units.
-int fg_crash_chain(uintptr_t p, const uint32_t *offsets, int count, uint32_t value);
-int fg_crash_chain(uintptr_t p, const uint32_t *offsets, int count, uint32_t value) {
-    if (!fg_live || count < 1 || count > 5) return -1;
-    int rc = 0;
-    dm_host_mutex_lock(&fg_lock);
+// Resolve every link under the zone lock. The last slot must fit completely.
+// Save the path so a new level cannot inherit an old stability count.
+static int fg_path(uintptr_t p, const uint32_t *offsets, int count, uintptr_t *path) {
     for (int k = 0; k < count; ++k) {
-        if (!p) { rc = 10+k+1; break; }
+        if (!p) return 11+k;
         fg_block *b = fg_owner(p);
-        if (!b) { rc = 20+k+1; break; }
+        if (!b) return 21+k;
         size_t off = offsets[k], width = k+1 == count ? 4 : sizeof p;
-        if (off + width > b->bytes - (p-b->base)) { rc = 30+k+1; break; }
-        if (k+1 == count) memcpy((void *)(p+off), &value, sizeof value);
-        else memcpy(&p, (const void *)(p+off), sizeof p);
+        if (off + width > b->bytes - (p-b->base)) return 31+k;
+        path[k] = p + off;
+        if (path[k] % width) return 41+k;
+        if (k+1 < count) memcpy(&p, (void *)path[k], sizeof p);
     }
-    static unsigned calls;
-    unsigned tick = ++calls, peak = fg_next-1, dropped = fg_dropped;
+    return 0;
+}
+typedef struct { uintptr_t path[8]; uint64_t frame; unsigned stable; } fg_window;
+static fg_window fg_windows[6];
+int fg_crash_chain(uintptr_t player, uintptr_t p, const uint32_t *offsets, int count,
+                   uint32_t value, unsigned id, uint64_t frame, int pressed);
+int fg_crash_chain(uintptr_t player, uintptr_t p, const uint32_t *offsets, int count,
+                   uint32_t value, unsigned id, uint64_t frame, int pressed) {
+    if (!fg_live || count < 1 || count > 5 || id >= 6) return -1;
+    static const uint32_t pawn[] = {0, 32, 0x348};
+    uintptr_t path[8] = {0};
+    dm_host_mutex_lock(&fg_lock);
+    fg_window *w = &fg_windows[id];
+    int rc = fg_path(player, pawn, 3, path);
+    if (rc) rc += 100;
+    else rc = fg_path(p, offsets, count, path+3);
+    if (rc || w->frame+1 != frame || memcmp(path, w->path, sizeof path)) {
+        w->stable = 0;
+        memcpy(w->path, path, sizeof path);
+    }
+    w->frame = frame;
+    if (!rc && w->stable < 30) { ++w->stable; rc = 50; }
+    if (!rc && !pressed) rc = 51;
+    if (!rc) {
+        uint32_t *dst = (uint32_t *)path[2+count];
+        uint32_t old = __atomic_load_n(dst, __ATOMIC_RELAXED);
+        // Reject implausible counters, invalid mask states and non-finite velocity.
+        if ((id == 0 && old > 8) || (id == 1 && (old & 0x7fffffff) >= 0x7f800000) ||
+            ((id == 2 || id == 3) && old > 3) || (id >= 4 && old > 9999)) rc = 52;
+        else if (old == value) rc = 53;
+        else if (!__atomic_compare_exchange_n(dst, &old, value, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) rc = 54;
+    }
     pthread_mutex_unlock(&fg_lock);
-    if (tick % 1200 == 0) LOG("FG-V67 cheats: peak=%u dropped=%u", peak, dropped);
     return rc;
 }
 #else

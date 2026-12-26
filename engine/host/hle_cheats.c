@@ -793,7 +793,10 @@ static int cond_met(unsigned cond, uint64_t got, uint64_t want) {
 // One pass of cheat c; the VM state is whatever the caller reset. Returns -1 when the cheat killed itself (its
 // word-boundary verdicts already marked it broken at load; a skip over a shuffled word could still fail here)
 #ifdef __ANDROID__
-extern int fg_crash_chain(uintptr_t p, const uint32_t *offsets, int count, uint32_t value);
+extern int fg_crash_chain(uintptr_t player, uintptr_t p, const uint32_t *offsets, int count,
+                          uint32_t value, unsigned id, uint64_t frame, int pressed);
+static uint64_t fg_frame, fg_last_ns;
+static int fg_present;
 // Match complete programs including buttons and constants. Other codes
 // continue through the ordinary VM with unchanged guest limits.
 static int fg_crash_run(cheat_t *c) {
@@ -808,7 +811,7 @@ static int fg_crash_run(cheat_t *c) {
         {0, 0x07aee560, 4, {128,176,128,0x5c0}, 0},
         {0x8040, 0x07b023d0, 4, {0,32,576,0x3e0}, 999}
     };
-    static unsigned hits[6], misses[6];
+    static unsigned hits[6], samples[6], changes[6];
     static int last[6];
     for (unsigned i = 0; i < sizeof allowed / sizeof allowed[0]; ++i) {
         const uint32_t *a = c->ins;
@@ -821,17 +824,17 @@ static int fg_crash_run(cheat_t *c) {
         for (; j < n; ++j, a += 2)
             if (a[0] != (j+1 == n ? 0x780a0000u : 0x580a1000u) || a[1] != allowed[i].off[j]) break;
         if (j != n || a[0] != 0x640a0000 || a[1] || a[2] != allowed[i].value) continue;
-        if ((g_held & keys) != keys) return 1;
-        uint64_t root = 0;
-        int rc = mem_read(region_base(0) + allowed[i].root, 8, &root) ? -2 :
-            fg_crash_chain(root, allowed[i].off, (int)n, allowed[i].value);
-        if (rc) {
-            cheat_fail(c, "follow pointer chain", region_base(0) + allowed[i].root, "Crash object unavailable");
-            if (++misses[i] == 1 || misses[i] % 600 == 0 || (last[i] != rc && misses[i] < 6000))
-                LOG("FG-V67 cheats: id=%u unresolved=%d misses=%u writes=%u", i+1, rc, misses[i], hits[i]);
-        } else if (++hits[i] == 1 || hits[i] % 600 == 0 || (last[i] && hits[i] < 6000)) {
-            LOG("FG-V67 cheats: id=%u writes=%u", i+1, hits[i]);
-        }
+        if (!fg_present) return 1;
+        uint64_t player = 0, root = 0;
+        int rc = mem_read(region_base(0) + 0x07b023d0, 8, &player);
+        if (i == 4) rc |= mem_read(region_base(0) + allowed[i].root, 8, &root);
+        else root = player;
+        rc = fg_crash_chain(rc ? 0 : player, root, allowed[i].off, (int)n, allowed[i].value,
+                            i, fg_frame, (g_held & keys) == keys);
+        if (!rc) ++hits[i];
+        if (++samples[i] % 600 == 0 || (!rc && hits[i] == 1) ||
+            (rc != last[i] && changes[i]++ < 12))
+            LOG("FG-V68 cheats: id=%u state=%d samples=%u writes=%u", i+1, rc, samples[i], hits[i]);
         last[i] = rc;
         return 1;
     }
@@ -1061,10 +1064,18 @@ static void note_settle(cheat_t *c) {
 // Execute, which only runs when the program has words). The lock is never waited for: a pass that arrives while a menu
 // operation or another pass runs is simply skipped (the next frame / tick applies again). The master switch stops
 // everything; safe mode holds the masters back too; a "set" cheat turns itself off after its pass
-static void cheats_pass(void) {
+static void cheats_pass(int presented) {
     if (!atomic_load(&g_active) || !atomic_load(&g_master)) return;
     if (pthread_mutex_trylock(&g_lock)) return;
     if (!atomic_load(&g_master)) { pthread_mutex_unlock(&g_lock); return; }   // switched off while this pass waited for the lock
+#ifdef __ANDROID__
+    fg_present = presented;
+    uint64_t stamp = now_ns();
+    fg_frame += (!presented || stamp - fg_last_ns > 250000000ull) ? 2 : 1;
+    fg_last_ns = stamp;
+#else
+    (void)presented;
+#endif
     int fired = 0, ran = 0;
     g_held = dm_cheats_keys();
     memset(g_reg, 0, sizeof g_reg); memset(g_saved, 0, sizeof g_saved);   // the reference's once-per-pass ResetState (the loop tops: per cheat, in vm_run)
@@ -1087,7 +1098,7 @@ static void cheats_pass(void) {
 // (brief: once per presented frame; the idle thread only when it is not presenting)
 void dm_cheats_present(void) {
     atomic_store(&g_present_ns, now_ns());
-    cheats_pass();
+    cheats_pass(1);
 }
 
 // The fixed ~60 Hz passes when the game is not presenting (window minimized, graphics suspended or before the first
@@ -1097,7 +1108,7 @@ static void *cheat_tick_thread(void *arg) {
     for (;;) {
         usleep(16667);   // ~60 Hz
         if (now_ns() - atomic_load(&g_present_ns) < 250000000ull) continue;   // presenting again: the hook applies
-        cheats_pass();
+        cheats_pass(0);
     }
     return NULL;
 }
