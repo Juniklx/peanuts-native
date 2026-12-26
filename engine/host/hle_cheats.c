@@ -809,6 +809,7 @@ static int fg_crash_run(cheat_t *c) {
         {0x8040, 0x07b023d0, 4, {0,32,576,0x3e0}, 999}
     };
     static unsigned hits[6], misses[6];
+    static int last[6];
     for (unsigned i = 0; i < sizeof allowed / sizeof allowed[0]; ++i) {
         const uint32_t *a = c->ins;
         uint32_t keys = allowed[i].keys, n = allowed[i].count;
@@ -826,11 +827,12 @@ static int fg_crash_run(cheat_t *c) {
             fg_crash_chain(root, allowed[i].off, (int)n, allowed[i].value);
         if (rc) {
             cheat_fail(c, "follow pointer chain", region_base(0) + allowed[i].root, "Crash object unavailable");
-            if (++misses[i] == 1 || misses[i] % 600 == 0)
-                LOG("FG-V66 cheats: id=%u unresolved=%d misses=%u writes=%u", i+1, rc, misses[i], hits[i]);
-        } else if (++hits[i] == 1 || hits[i] % 600 == 0) {
-            LOG("FG-V66 cheats: id=%u writes=%u", i+1, hits[i]);
+            if (++misses[i] == 1 || misses[i] % 600 == 0 || (last[i] != rc && misses[i] < 6000))
+                LOG("FG-V67 cheats: id=%u unresolved=%d misses=%u writes=%u", i+1, rc, misses[i], hits[i]);
+        } else if (++hits[i] == 1 || hits[i] % 600 == 0 || (last[i] && hits[i] < 6000)) {
+            LOG("FG-V67 cheats: id=%u writes=%u", i+1, hits[i]);
         }
+        last[i] = rc;
         return 1;
     }
     return 0;

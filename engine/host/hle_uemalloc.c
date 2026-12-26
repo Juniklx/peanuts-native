@@ -71,56 +71,112 @@ static uint32_t align_of(size_t n, uint32_t a) {
 static size_t malloc16_size(size_t n) { return n < 16 ? 16 : n; }   // #455
 #ifdef __ANDROID__
 #include <strings.h>
-// The Crash 4 profile places Unreal objects outside the Switch address space.
-// Keep only live allocations, independent of allocator metadata. A full bucket
-// drops the new entry rather than guessing ownership. Never expand where_get.
-typedef struct { uintptr_t base; size_t bytes; } fg_block;
-enum { FG_BUCKETS = 65536, FG_WAYS = 24 };
-static fg_block (*fg_live)[FG_WAYS];
+// Crash 4 uses the host Unreal zone. A pointer may be a field inside a live
+// allocation. Index starts by size class so containment needs only the
+// current and previous cell of each class. Keep collisions in linked lists.
+typedef struct { uintptr_t base; uint32_t bytes, next; } fg_block;
+enum { FG_BUCKETS = 1 << 19, FG_SHIFT = 15, FG_SLAB = 1 << FG_SHIFT };
+static const unsigned fg_bits[] = {8, 12, 18, 24, 32};
+static _Atomic(uint32_t *) fg_live;
+static uint32_t fg_free, fg_next = 1, fg_dropped;
+static fg_block *fg_slabs[128];
 static pthread_mutex_t fg_lock = PTHREAD_MUTEX_INITIALIZER;
 static void fg_start(void) {
     const char *dir = getenv("DM_CHEATS");
     if (!dir || !*dir || strncasecmp(dm_main_build(), "e8db38f170b0149d", 16) || fg_live) return;
     fg_live = calloc(FG_BUCKETS, sizeof *fg_live);
-    LOG("FG-V66 cheats: Crash Unreal tracking %s", fg_live ? "on" : "unavailable");
+    LOG("FG-V67 cheats: Crash Unreal tracking %s", fg_live ? "on" : "unavailable");
 }
-static fg_block *fg_bucket(uintptr_t p) {
-    return fg_live[(((uint64_t)p >> 4) * UINT64_C(11400714819323198485)) >> 48];
+static fg_block *fg_slot(uint32_t id) {
+    return &fg_slabs[id >> FG_SHIFT][id & (FG_SLAB-1)];
+}
+static uint32_t *fg_head(uintptr_t cell, unsigned shift) {
+    uint64_t key = (uint64_t)cell ^ ((uint64_t)shift << 36);
+    uint32_t *table = fg_live;
+    return &table[(key * UINT64_C(11400714819323198485)) >> 45];
+}
+static uint32_t fg_take(void) {
+    if (fg_free) {
+        uint32_t id = fg_free;
+        fg_free = fg_slot(id)->next;
+        return id;
+    }
+    unsigned slab = fg_next >> FG_SHIFT;
+    if (slab >= sizeof fg_slabs / sizeof fg_slabs[0]) return 0;
+    if (!fg_slabs[slab]) {
+        fg_slabs[slab] = calloc(FG_SLAB, sizeof(fg_block));
+        if (!fg_slabs[slab]) return 0;
+    }
+    return fg_next++;
 }
 static size_t fg_record(void *ptr, size_t bytes) {
     if (!fg_live || !ptr) return 0;
     uintptr_t p = (uintptr_t)ptr;
-    fg_block *b = fg_bucket(p);
     size_t old = 0;
     dm_host_mutex_lock(&fg_lock);
-    for (int i = 0; i < FG_WAYS; ++i) {
-        if (bytes ? !b[i].base : b[i].base == p) {
-            old = b[i].bytes;
-            b[i] = (fg_block){bytes ? p : 0, bytes};
-            break;
+    if (bytes) {
+        uint32_t id = bytes <= UINT32_MAX ? fg_take() : 0;
+        if (id) {
+            unsigned i = 0;
+            while (bytes > (UINT64_C(1) << fg_bits[i])) ++i;
+            uint32_t *head = fg_head(p >> fg_bits[i], fg_bits[i]);
+            *fg_slot(id) = (fg_block){p, (uint32_t)bytes, *head};
+            *head = id;
+        } else ++fg_dropped;
+    } else {
+        for (unsigned i = 0; !old && i < sizeof fg_bits / sizeof fg_bits[0]; ++i) {
+            uint32_t *link = fg_head(p >> fg_bits[i], fg_bits[i]);
+            while (*link) {
+                fg_block *b = fg_slot(*link);
+                if (b->base == p) {
+                    uint32_t id = *link;
+                    *link = b->next;
+                    old = b->bytes;
+                    b->next = fg_free;
+                    fg_free = id;
+                    break;
+                }
+                link = &b->next;
+            }
         }
     }
     pthread_mutex_unlock(&fg_lock);
     return old;
 }
-// A nonzero result identifies the first unresolved link. No writes after
-// a missing link, including nulls during level transitions. Pin allocation
-// lifetimes through the final copy. Only exact allocation bases qualify.
+static fg_block *fg_owner(uintptr_t p) {
+    for (unsigned i = 0; i < sizeof fg_bits / sizeof fg_bits[0]; ++i) {
+        unsigned shift = fg_bits[i];
+        for (unsigned prev = 0; prev <= 1; ++prev) {
+            uint32_t id = *fg_head((p >> shift)-prev, shift);
+            while (id) {
+                fg_block *b = fg_slot(id);
+                if (p >= b->base && p-b->base < b->bytes) return b;
+                id = b->next;
+            }
+        }
+    }
+    return NULL;
+}
+// All links and the entire destination must be inside live game blocks.
+// Return the reason in the tens digit and the one-based step in the units.
 int fg_crash_chain(uintptr_t p, const uint32_t *offsets, int count, uint32_t value);
 int fg_crash_chain(uintptr_t p, const uint32_t *offsets, int count, uint32_t value) {
     if (!fg_live || count < 1 || count > 5) return -1;
     int rc = 0;
     dm_host_mutex_lock(&fg_lock);
     for (int k = 0; k < count; ++k) {
-        fg_block *b = fg_bucket(p);
+        if (!p) { rc = 10+k+1; break; }
+        fg_block *b = fg_owner(p);
+        if (!b) { rc = 20+k+1; break; }
         size_t off = offsets[k], width = k+1 == count ? 4 : sizeof p;
-        int i = 0;
-        while (i < FG_WAYS && b[i].base != p) ++i;
-        if (!p || i == FG_WAYS || off + width > b[i].bytes) { rc = k+1; break; }
+        if (off + width > b->bytes - (p-b->base)) { rc = 30+k+1; break; }
         if (k+1 == count) memcpy((void *)(p+off), &value, sizeof value);
         else memcpy(&p, (const void *)(p+off), sizeof p);
     }
+    static unsigned calls;
+    unsigned tick = ++calls, peak = fg_next-1, dropped = fg_dropped;
     pthread_mutex_unlock(&fg_lock);
+    if (tick % 1200 == 0) LOG("FG-V67 cheats: peak=%u dropped=%u", peak, dropped);
     return rc;
 }
 #else
