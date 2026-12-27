@@ -256,8 +256,10 @@ def check(where, st, ctl, code):
     if struct.unpack_from('<I', ctl, 0x704)[0] != len(code): return 'control +0x704 does not match the code area length'
     return None
 
-def bnsh_shaders(d, base, label):
-    where = f'{label} BNSH @{base:#x}'
+def bnsh_shaders(d, base, label, *, source_base=None):
+    # A standalone slice still has the containing file's absolute map offset.
+    if source_base is None: source_base = base
+    where = f'{label} BNSH @{source_base:#x}'
     if d[base + 0x60:base + 0x64] != b'grsc': red(f'{where} has no grsc block')
     nvar, pvar = field(d, '<IQ', base + 0x7c, f'{where} grsc')
     out = []
@@ -278,9 +280,9 @@ def bnsh_shaders(d, base, label):
                 if st not in ('ts', 'ms'): red(f'{where} variation {v}: NVN2 stage slot {si} holds a {st} shader, not a task or mesh shader')
             ctl, code = span(d, base + pctl, nctl, f'{where} variation {v} {st} control section'), span(d, base + pcode, ncode, f'{where} variation {v} {st} code area')
             why = check(label, st, ctl, code)
-            if why: red(f'{label} BNSH @{base:#x} variation {v} {st}: {why}')
+            if why: red(f'{label} BNSH @{source_base:#x} variation {v} {st}: {why}')
             if nvn2_ctl(ctl) and len(ctl) > 0x56 and NVN2_CTL_STAGE.get(ctl[0x56]) in ('ts', 'ms'): st = NVN2_CTL_STAGE[ctl[0x56]]   # filed in a graphics slot
-            out.append((f'{label}#BNSH@{base:#x}#var{v}', st, ctl, code))
+            out.append((f'{label}#BNSH@{source_base:#x}#var{v}', st, ctl, code))
     return out
 
 NVN2_CTL_STAGE = {5: 'cs', 6: 'ts', 7: 'ms'}   # NVN2 control +0x56: 0 vertex, 1 pixel, 5 compute, 6 task, 7 mesh
@@ -4768,6 +4770,26 @@ def direct_targets(files):
         keys[r].add(k)
     return {r: (sorted(t), tuple(sorted(keys[r]))) for r, t in out.items() if r not in plain}
 
+# PEANUTS: LEGO MARVEL Super Heroes 1.0.1 records absolute BNSH offsets
+# in its three plain DAT jobs. Avoid plain_blob's whole-file allocation on
+# Android. Use romfs.open so this also works on the direct NSP view.
+def direct_bnsh_ranges(path, rel, targets, found):
+    total = os.path.getsize(path)
+    with open(path, 'rb') as f:
+        for _, _, off in sorted(targets, key=lambda t: t[2]):
+            if off < 0 or off + 0x64 > total: return False
+            f.seek(off)
+            head = f.read(0x64)
+            if len(head) != 0x64 or head[:8] != b'BNSH\0\0\0\0' or head[0x60:] != b'grsc': return False
+            size = struct.unpack_from('<I', head, 0x1c)[0]
+            # Bound even a malformed size before asking the RomFS reader.
+            if not 0x88 <= size <= min(total - off, 16 * 1024 * 1024): return False
+            data = head + f.read(size - len(head))
+            if len(data) != size: return False
+            found += bnsh_shaders(data, 0, '/' + rel, source_base=off)
+    print(f'direct: /{rel}: read {len(targets)} BNSH ranges', flush=True)
+    return True
+
 # PEANUTS: on-device split support (see file header)
 def direct_file(args, targets, keys):
     """scan_file's result for a file of DIRECT: its recorded containers only; None when the file is to be scanned whole (another reader's head, a member or container not where the
@@ -4780,7 +4802,12 @@ def direct_file(args, targets, keys):
         found = Shaders()
         stem, ext = os.path.splitext(path)
         if ext in ('.data', '.patch', '.debug', '.nxpc') and os.path.exists(stem + '.dict') or head[:4] == NLG_DICT: return None
-        if head[:8] in (IDRK, PDRK):
+        if (rel in GAME.get('shader_bnsh_ranges', '').split()
+                and targets and all(not m and k == 'BNSH' for m, k, _ in targets)):
+            if not direct_bnsh_ranges(path, rel, targets, found):
+                print(f'direct: /{rel}: invalid BNSH range; the file is scanned whole', flush=True)
+                return None
+        elif head[:8] in (IDRK, PDRK):
             if any(k != 'IDRK' for _, k, _ in targets): return None
             idrk_shaders(path, '/' + rel, found, only={o for _, _, o in targets})
         elif head[:4] == b'BMSG' or ue3_package(head):

@@ -24,6 +24,10 @@ The app builds 1.0.1 only (`android_builds v65536`).
 - The shaders are single-stage BNSH files in the DAT archives' `.nnx_shaders` resources, read as for LEGO CITY UNDERCOVER ([BNSH files in TT Games' DAT archives](../../peanuts-docs/reference/shaders.md#bnsh-files-in-tt-games-dat-archives)). `shader_split.py` on the update's RomFS and `main`, `J=8`: 10,787 shaders (pixel 9,166, vertex 1,621), 10,456 from the DATs and 331 from `main`'s GLSLC outputs; no variation pairs (each BNSH holds one stage), no `[RED]` line.
 - As in LEGO CITY UNDERCOVER, the engine can compile a shader its caches lack at run time through `subsdk0`'s GLSLC; such a key would be missing from the shader map.
 
+### Android preparation (FG-V70)
+
+On a Galaxy S24 FE, Android ended the packer for low memory at 0 of 3 files even with one worker. The direct scan loaded a whole DAT before reading its BNSH containers. For the three files listed in `shader_bnsh_ranges`, it now seeks to the offsets in the shader map and reads one BNSH at a time. The original offsets and key checks still apply. If the map does not match, the standard whole-file fallback can still need more memory. Tested on synthetic containers at the map offsets. Phone validation is pending.
+
 ## Frame rate
 
 The game presents at 30 (present interval 2). Its engine steps by measured frame time, as LEGO CITY UNDERCOVER's (`GameFramework`, `FrameworkEnvironment::SetFrameTime`, `CalcFrameTimes` in `main`), so the profile offers the launcher's frame limit as experimental: `fps_limit_present 1` with `fps_limit_max 120`. The launcher offers a limit for such a game only with a maximum above 60 (`Profile.optInPresentRate`); the game starts Game owned (30) until the player picks a rate. At 60 the game's speed looked normal in play; a measured comparison with 30 was not made. The Thor's display was at 60 Hz, so 90 and 120 were not tried.

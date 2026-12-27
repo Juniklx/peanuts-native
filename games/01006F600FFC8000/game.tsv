@@ -36,6 +36,8 @@ sys_resource	0x0
 
 # ---- Shader split ----
 shader_groups	/=romfs
+# Plain files with absolute BNSH offsets in the v65536 map.
+shader_bnsh_ranges	GAME.DAT GAME0.DAT GAME1.DAT
 shader_note	LEGO MARVEL Super Heroes shaders
 
 # ---- Frame rate ----
