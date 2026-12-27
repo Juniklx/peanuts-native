@@ -4572,6 +4572,10 @@ def scan_file(args):
     A file no reader can read (a format revision the reader does not know: its red line, or the exception it raised) is left out, and the split goes on: one such
     archive used to end the whole split with nothing written (PR #282: one of Mario Strikers: Battle League's 879 Next Level Games archives). main reports them.
     A file of DIRECT (DM_SPLIT_DIRECT) is read at its recorded containers (direct_file), whole when that cannot be done"""
+    # In a mixed full scan, the same large files can turn up beside
+    # unrelated files. Their fallback must never call plain_blob either.
+    if len(args) == 2 and args[1] in GAME.get('shader_bnsh_ranges', '').split():
+        return _dat_scan(args[0], args[1], DIRECT.get(args[1]) if DIRECT else None)
     # PEANUTS: on-device split support (see file header) — the DIRECT branch below
     try:
         if DIRECT and len(args) == 2 and (t := DIRECT.get(args[1])) and (r := direct_file(args, *t)) is not None: return r   # PEANUTS
@@ -4770,25 +4774,126 @@ def direct_targets(files):
         keys[r].add(k)
     return {r: (sorted(t), tuple(sorted(keys[r]))) for r, t in out.items() if r not in plain}
 
-# PEANUTS: LEGO MARVEL Super Heroes 1.0.1 records absolute BNSH offsets
-# in its three plain DAT jobs. Avoid plain_blob's whole-file allocation on
-# Android. Use romfs.open so this also works on the direct NSP view.
+# Raw DAT jobs with absolute BNSH offsets. Keep one reusable, aligned buffer
+# even for the encrypted RomFS view. No fileno(), read-all or per-file mmap.
+_BNSH_WINDOW = 256 << 10
+_BNSH_MAGIC = b'BNSH\0\0\0\0'
+
+
+def _bnsh_note(rel, msg):
+    rss = ''
+    try:
+        with open('/proc/self/status', 'rb') as f:
+            m = re.search(rb'VmRSS:\s*(\d+)', f.read(8192))
+            if m: rss = f', RSS {int(m[1]) // 1024} MiB'
+    except OSError: pass
+    print(f'FG-V71 BNSH /{rel}: {msg}{rss}', flush=True)
+
+
+class _DatWindow:
+    def __init__(self, f, total):
+        self.f, self.total = f, total
+        self.buf = bytearray(_BNSH_WINDOW)
+        self.start, self.end = -1, -1
+
+    def load(self, pos):
+        if self.start <= pos < self.end: return
+        start = pos // len(self.buf) * len(self.buf)
+        n = min(len(self.buf), self.total - start)
+        if n <= 0 or pos < 0: raise ValueError(f'invalid DAT offset {pos}')
+        self.f.seek(start)
+        view = memoryview(self.buf)
+        done = 0
+        while done < n:
+            got = self.f.readinto(view[done:n])
+            if not got: raise OSError(f'short DAT read at {start + done:#x}')
+            done += got
+        self.start, self.end = start, start + n
+
+    def take(self, pos, n):
+        if pos < 0 or n < 0 or pos + n > self.total: raise ValueError('DAT range outside file')
+        out = bytearray()
+        while n:
+            self.load(pos)
+            count = min(n, self.end - pos)
+            out.extend(memoryview(self.buf)[pos - self.start:pos - self.start + count])
+            pos += count
+            n -= count
+        return bytes(out)
+
+    def offsets(self):
+        # Seven bytes of overlap find even a signature crossing two windows.
+        tail = b''
+        for pos in range(0, self.total, len(self.buf)):
+            self.load(pos)
+            chunk = tail + self.buf[:self.end - pos]
+            base = pos - len(tail)
+            tail = chunk[-7:]
+            for m in re.finditer(_BNSH_MAGIC, chunk): yield base + m.start()
+
+
 def direct_bnsh_ranges(path, rel, targets, found):
+    """None as targets is the recovery scan. Its reads stay bounded too."""
     total = os.path.getsize(path)
-    with open(path, 'rb') as f:
-        for _, _, off in sorted(targets, key=lambda t: t[2]):
-            if off < 0 or off + 0x64 > total: return False
-            f.seek(off)
-            head = f.read(0x64)
-            if len(head) != 0x64 or head[:8] != b'BNSH\0\0\0\0' or head[0x60:] != b'grsc': return False
-            size = struct.unpack_from('<I', head, 0x1c)[0]
-            # Bound even a malformed size before asking the RomFS reader.
-            if not 0x88 <= size <= min(total - off, 16 * 1024 * 1024): return False
-            data = head + f.read(size - len(head))
-            if len(data) != size: return False
-            found += bnsh_shaders(data, 0, '/' + rel, source_base=off)
-    print(f'direct: /{rel}: read {len(targets)} BNSH ranges', flush=True)
+    count = 0
+    mode = 'stream' if targets is None else f'{len(targets)} mapped'
+    _bnsh_note(rel, f'{mode}, {total} bytes')
+    with open(path, 'rb', buffering=0) as f:
+        window = _DatWindow(f, total)
+        offsets = window.offsets() if targets is None else sorted(o for _, _, o in targets)
+        for off in offsets:
+            header = window.take(off, 0x64) if 0 <= off <= total - 0x64 else b''
+            size = struct.unpack_from('<I', header, 0x1c)[0] if header else 0
+            if (header[:8] != _BNSH_MAGIC or header[0x60:] != b'grsc'
+                    or size < 0x88 or size > total - off):
+                if targets is None: continue
+                _bnsh_note(rel, f'invalid mapped header at {off:#x}, size {size}')
+                return False
+            if size > 16 << 20:
+                if targets is not None: return False
+                red(f'/{rel}: BNSH at {off:#x} exceeds the 16 MiB container limit')
+            found += bnsh_shaders(window.take(off, size), 0, '/' + rel, source_base=off)
+            count += 1
+            if count == 1 or count % 512 == 0: _bnsh_note(rel, f'{mode}, read {count}')
+    _bnsh_note(rel, f'{mode}, finished {count} containers, {len(found.uniq)} keys')
     return True
+
+
+def _dat_scan(path, rel, mapped):
+    found = Shaders()
+    if mapped:
+        rows, keys = mapped
+        if all(not m and kind == 'BNSH' for m, kind, _ in rows):
+            try:
+                if direct_bnsh_ranges(path, rel, rows, found) and all(k in found.uniq for k in keys):
+                    return rel, uniq_keys(found), var_pairs(found), {}
+            except (ValueError, struct.error, SystemExit) as e:
+                _bnsh_note(rel, f'mapped read failed: {e}')
+        _bnsh_note(rel, 'map mismatch, retrying in bounded windows')
+        found = Shaders()
+    direct_bnsh_ranges(path, rel, None, found)
+    return rel, uniq_keys(found), var_pairs(found), {}
+
+
+def _dat_jobs(files, direct, cache, consume):
+    # Do not send several very large files through one scan_batch, or let
+    # an invalid direct range route these jobs to plain_blob. Keep each result
+    # independently so Resume can pick up after any completed file.
+    print(f'FG-V71 BNSH: {len(files)} serial DAT jobs, {_BNSH_WINDOW} byte windows', flush=True)
+    for i, (path, rel) in enumerate(files):
+        saved = cache.cached(i, 1) if cache and cache.has_batch(i, 1) else None
+        if saved:
+            item = saved[0]
+            cache.drop_loaded()
+        else:
+            item = _dat_scan(path, rel, direct.get(rel) if direct else None)
+            if cache:
+                cache.add(i, [item])
+                cache.flush()
+        consume(item)
+        del item
+        print(f'progress: {i + 1}/{len(files)}', flush=True)
+
 
 # PEANUTS: on-device split support (see file header)
 def direct_file(args, targets, keys):
@@ -5800,19 +5905,28 @@ def split_tables(results, big, files, dumps, J, common, zdicts, cache, targeted=
     for item in results: consume(item)
     del results
     # First pass: every file; Unity bundles carry type trees, and the Shader trees are collected on the way. Second pass: Unity serialized files without type trees are scanned again with the borrowed trees
-    pnm = pn_split()   # PEANUTS: split_reuse.py (issue #120): the plain files' kept results
-    pn = pnm.Context(common, zdicts, direct, KEEP, digest_sources(), ResultUnpickler) if pnm else None   # PEANUTS
-    with pool(J, common, {}, zdicts, direct) as ex:   # PEANUTS: direct param above
-        n = len(big) + len(files)
-        pooled(ex, big, n, cache=cache, sink=consume, workers=J)   # PEANUTS begin: the files with pn; when a file scanned to check differs, all of them scanned again
-        if pn and not pn.off:
-            try:
-                pooled(ex, files, n, len(big), chunk=16, cache=cache, pn=pn, sink=consume, workers=J)
-            except Exception as e:
-                if not (pnm and isinstance(e, pnm.Stale)): raise
-                pn.forget(cache); pooled(ex, files, n, len(big), chunk=16, cache=cache, sink=consume, workers=J)
-        else:
-            pooled(ex, files, n, len(big), chunk=16, cache=cache, sink=consume, workers=J)   # PEANUTS end
+    dat_names = set(GAME.get('shader_bnsh_ranges', '').split())
+    # A profile copied before this option existed may still supply the
+    # same plain TT DAT map. Only use this route for absolute BNSH jobs.
+    mapped_dat = (direct and GAME.get('romfs_marker', '') == 'GAME.DAT'
+                  and all(r.endswith('.DAT') and r in direct and direct[r][0]
+                          and all(not m and k == 'BNSH' for m, k, _ in direct[r][0]) for _, r in files))
+    if not big and files and (mapped_dat or all(r in dat_names for _, r in files)):
+        _dat_jobs(files, direct, cache, consume)
+    else:
+        pnm = pn_split()   # PEANUTS: split_reuse.py (issue #120): the plain files' kept results
+        pn = pnm.Context(common, zdicts, direct, KEEP, digest_sources(), ResultUnpickler) if pnm else None   # PEANUTS
+        with pool(J, common, {}, zdicts, direct) as ex:   # PEANUTS: direct param above
+            n = len(big) + len(files)
+            pooled(ex, big, n, cache=cache, sink=consume, workers=J)   # PEANUTS begin: the files with pn; when a file scanned to check differs, all of them scanned again
+            if pn and not pn.off:
+                try:
+                    pooled(ex, files, n, len(big), chunk=16, cache=cache, pn=pn, sink=consume, workers=J)
+                except Exception as e:
+                    if not (pnm and isinstance(e, pnm.Stale)): raise
+                    pn.forget(cache); pooled(ex, files, n, len(big), chunk=16, cache=cache, sink=consume, workers=J)
+            else:
+                pooled(ex, files, n, len(big), chunk=16, cache=cache, sink=consume, workers=J)   # PEANUTS end
     stage('sorting the shaders found')
     # PEANUTS: targeted, the second pass is tried too (Fire Emblem Engage's unity default resources borrow a tree the targeted bundles or KNOWN_TREES hold: the targeted scan was
     # abandoned for all 206,874 files); only a file still without a tree falls back, and the tables are compared with the profile's afterwards as always (profile_differs)

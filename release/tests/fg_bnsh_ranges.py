@@ -60,5 +60,43 @@ def check():
     print(f'Compared {count} synthetic BNSH containers at profile offsets')
 
 
+def check_resume():
+    # Deliberately put the first signature across the window boundary.
+    with tempfile.TemporaryDirectory() as tmp:
+        files = ss.GAME.get('shader_bnsh_ranges').split()
+        jobs = [(os.path.join(tmp, name), name) for name in files]
+        direct = {}
+        for i, (path, rel) in enumerate(jobs):
+            off = ss._BNSH_WINDOW - 3 + i
+            data = block(off)
+            with open(path, 'wb') as f:
+                f.seek(off)
+                f.write(data)
+            key = ss.skey(data[0x200:0xa80], data[0xb00:])
+            direct[rel] = ([('', 'BNSH', off + (i == 0))], (key,))
+        def run():
+            cache = ss.ScanCache(os.path.join(tmp, 'cache'), 'regression')
+            return ss.split_tables([], [], jobs, [], 2, None, {}, cache, targeted=True, direct=direct)
+        real = ss._dat_scan
+        def stop(path, rel, mapped):
+            if rel == files[1]: raise InterruptedError('pause')
+            return real(path, rel, mapped)
+        with patch.object(ss, 'plain_blob', side_effect=AssertionError('whole-file read')), \
+                patch.object(ss, 'pool', side_effect=AssertionError('pooled DAT')):
+            with patch.object(ss, '_dat_scan', side_effect=stop):
+                try: run()
+                except InterruptedError: pass
+                else: raise AssertionError('expected an interruption')
+            with patch.object(ss, '_dat_scan', wraps=real) as reader:
+                actual = run()
+                assert [c.args[1] for c in reader.call_args_list] == files[1:]
+                assert set(actual['keys']) == {v[1][0] for v in direct.values()}
+            with patch.object(ss, '_dat_scan', side_effect=AssertionError('lost checkpoint')):
+                assert run()['map'] == actual['map']
+            assert ss._dat_scan(*jobs[0], None)[1].keys() == set(direct[files[0]][1])
+        print('Verified boundary recovery and per-file checkpoints')
+
+
 if __name__ == '__main__':
     check()
+    check_resume()

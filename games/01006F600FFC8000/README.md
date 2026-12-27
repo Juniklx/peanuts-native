@@ -24,9 +24,9 @@ The app builds 1.0.1 only (`android_builds v65536`).
 - The shaders are single-stage BNSH files in the DAT archives' `.nnx_shaders` resources, read as for LEGO CITY UNDERCOVER ([BNSH files in TT Games' DAT archives](../../peanuts-docs/reference/shaders.md#bnsh-files-in-tt-games-dat-archives)). `shader_split.py` on the update's RomFS and `main`, `J=8`: 10,787 shaders (pixel 9,166, vertex 1,621), 10,456 from the DATs and 331 from `main`'s GLSLC outputs; no variation pairs (each BNSH holds one stage), no `[RED]` line.
 - As in LEGO CITY UNDERCOVER, the engine can compile a shader its caches lack at run time through `subsdk0`'s GLSLC; such a key would be missing from the shader map.
 
-### Android preparation (FG-V70)
+### Android preparation (FG-V71)
 
-On a Galaxy S24 FE, Android ended the packer for low memory at 0 of 3 files even with one worker. The direct scan loaded a whole DAT before reading its BNSH containers. For the three files listed in `shader_bnsh_ranges`, it now seeks to the offsets in the shader map and reads one BNSH at a time. The original offsets and key checks still apply. If the map does not match, the standard whole-file fallback can still need more memory. Tested on synthetic containers at the map offsets. Phone validation is pending.
+On a Galaxy S24 FE the packer stopped for low memory at 0 of 3 files. FG-V70 used mapped reads but Android still killed it at 3276 MB RSS before any file reported completion. The log did not identify the allocation. FG-V71 moves the plain DAT jobs out of the worker batch, reads the mapped containers through a 256 KiB window and saves each file separately. A map miss uses the same window to look for BNSH signatures. The original offsets, shader keys and table checks still apply. The split log records the file, progress and resident memory. Phone validation is pending.
 
 ## Frame rate
 
