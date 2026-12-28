@@ -16,6 +16,7 @@ final class BotwDefaults {
         "DM_VK_BOTW_UI_V43=3",
         "DM_VK_ENC_SINGLE_V73=1",
         "DM_VK_UBO_DIRECT_V74=1",
+        "DM_VK_IMAGE_WALK_V75=1",
         // FG-V22 experiment for BOTW. Explicit overrides still win.
         "DM_VK_STAGE_FAST=1",
         "DM_VK_STAGE_HOT_V105=1",
@@ -36,7 +37,9 @@ final class BotwDefaults {
         "DM_VK_BOTW_REUSE_V28=1",
         "DM_VK_BOTW_HALF_V27=1",
         "DM_VK_FG_CLOCK_V24=1",
-        "DM_VK_FG_IMG_TRACE=1",
+        // Match the one-second BOTW performance logs without tracing each new image.
+        "DM_VK_FG_IMG_TRACE=0",
+        "DM_VK_PACE_LOG=1000",
         "DM_VK_CHUNK=125",
         "DM_VK_CHUNK_PASS=125",
         "DM_VK_PRUNE_MS=3",

@@ -103,6 +103,14 @@ The project lives at `github.com/igawa6/peanuts-native`. Pull requests go to `de
   <pc offset>`, from the exact build that wrote the log. The companion and `engine/peanuts` are linked into the host.
 - Say what ran, on which device and driver, with numbers for speed, memory or heat, and what was not checked.
 
+## BOTW Android performance builds on Juniklx/peanuts-native
+
+- Carry performance switches with measured gains forward as defaults in the BOTW launcher profile.
+  Do not require the player to re-enter them in Extra environment. Preserve explicit overrides,
+  driver-specific defaults and the user's resolution, console mode, FPS cap and frame generation choices.
+  Cover the scope and override behavior in BotwDefaultsTest. Keep experimental settings reversible
+  and distinguish them from confirmed gains when reporting results.
+
 ## Pull requests and commits
 
 - Standing authorization from the owner of `Juniklx/peanuts-native` applies to requested development on this fork.
