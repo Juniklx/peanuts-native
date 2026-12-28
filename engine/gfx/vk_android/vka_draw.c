@@ -1963,8 +1963,8 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         // Same UBO resolver and fallback as the generic case, only when no
         // buffer observation is requested or outstanding.
         if (g_stage_hot_v105 && !(diag & 3u) &&
-            !atomic_load_explicit(&g_nsbw, memory_order_relaxed) &&
-            r[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && r[i].what == VKA_R_BUF) {
+            r[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && r[i].what == VKA_R_BUF &&
+            !atomic_load_explicit(&g_nsbw, memory_order_relaxed)) {
             if (!ubo_desc(r[i].addr, r[i].size, bi))
                 *bi = V.null_desc ? (VkDescriptorBufferInfo){VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}
                                  : (VkDescriptorBufferInfo){g_zero.buf, g_zero.off, 65536};
@@ -2265,7 +2265,10 @@ static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
     int delta = g_draw_env_snapshot ? g_draw_push_delta : VKA_ENV("DM_VK_PUSH_DELTA", draw_delta_default());
     // Single-pass fast path when layout and descriptor count match the previous push: compare and update g_pd[c].w in place.
     if (g_pd[c].n == need && g_pd[c].w[0] == (uint64_t)layout && g_pd[c].w[1] == g_w.n) {
-        int same_meta = 1;
+        // Full pushes use g_w directly. With deltas off (e.g. RADV), a changed
+        // value rules out dedup but never needs a VkWriteDescriptorSet copy.
+        // Keep updating the cache even after we know a full push is needed.
+        int full = 0;
         g_dwn = 0;
         for (uint32_t i = 0; i < g_w.n; i++) {
             const VkWriteDescriptorSet *w = &g_w.w[i];
@@ -2278,16 +2281,17 @@ static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
             else { w1 = 1; w2 = 1; w3 = 1; }
             uint64_t *a = g_pd[c].w + 2 + 4 * (size_t)i;
             if (a[0] != w0) {
-                same_meta = 0;
+                full = 1;
                 a[0] = w0; a[1] = w1; a[2] = w2; a[3] = w3;
             } else if (a[1] != w1 || a[2] != w2 || a[3] != w3) {
                 a[1] = w1; a[2] = w2; a[3] = w3;
-                if (same_meta) g_dw[g_dwn++] = *w;
+                if (!delta) full = 1;
+                else if (!full) g_dw[g_dwn++] = *w;
             }
         }
-        if (same_meta && g_dwn == 0 && dedup) { g_pd_skip++; g_pd_skip_all++; return 1; }
+        if (!full && g_dwn == 0 && dedup) { g_pd_skip++; g_pd_skip_all++; return 1; }
         g_pd_push++; g_pd_push_all++;
-        if (same_meta && delta && g_dwn > 0) { g_pd_delta_w += g_dwn; g_pd_delta_all += g_w.n; return 2; }
+        if (!full && delta && g_dwn > 0) { g_pd_delta_w += g_dwn; g_pd_delta_all += g_w.n; return 2; }
         g_dwn = 0;
         return 0;
     }

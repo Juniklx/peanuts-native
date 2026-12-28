@@ -120,4 +120,8 @@ The project lives at `github.com/igawa6/peanuts-native`. Pull requests go to `de
   must print "clean" before any push. Run `sh scripts/install-hooks.sh` once in every clone.
 - No AI attribution: no AI tool or vendor as author, committer, trailer or "Generated with" line. The author is the
   person who submits the change, on their `users.noreply.github.com` address.
-- Commit and push only when asked.
+- For Android development on this fork, automatically build, verify and deliver the signed APK
+  after requested code changes. The standing authorization above includes the required commits,
+  pushes to the dedicated development branch and Actions runs. Do not request separate approval.
+  Respect read-only requests and explicit instructions to skip publication or builds.
+- Outside that authorization, commit and push only when asked.
