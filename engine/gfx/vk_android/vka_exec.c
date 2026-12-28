@@ -4,6 +4,7 @@
 // colour / depth-stencil / texture clears, buffer and texture copies, inline updates and fills, barriers, events, counters and fences. Draws and dispatches log once and are skipped
 // until the shader side lands. Every transfer op is followed by a full memory barrier: correct, not fast
 #include "vka.h"
+#include "vka_chunk76.h"
 #include "../nvn/nvn_gpu.h"
 #include "../nvn/nvn_progsnap.h"   // BindProgram records' program copies
 #include "../nvn/nvn_timestamp.h"
@@ -25,12 +26,18 @@
 // a render condition the GPU decides (DM_VK_RC_GPU, Render conditions below): flags (VKA_RCF_*), the memory sides' device addresses a / b, the known sides' values
 // ka / kb; its predicate word off, made in submission sub (0: not yet)
 typedef struct { int on; uint32_t flags, off; uint64_t a, b, ka, kb, sub; } rcg_q;
-typedef struct { uint64_t serial; p_set_rt rt; int has_rt; p_scissor sc; int has_sc; int64_t copy_stride, copy_img_stride; int rc_skip; rcg_q rcg; vka_dstate d; } qstate;   // what a queue keeps between submissions (d: the draw state, vka_draw.c)
+typedef struct { uint64_t serial; p_set_rt rt; int has_rt; p_scissor sc; int has_sc; int64_t copy_stride, copy_img_stride; int rc_skip; rcg_q rcg; uint64_t prior_draws76; vka_dstate d; } qstate;   // what a queue keeps between submissions (d: the draw state, vka_draw.c)
 static qstate S;
 enum { NQS = 8 };
 static qstate g_qs[NQS]; static int g_nqs;
 enum { NSLOT = 8 };
 enum { NCHUNK = 32 };
+#define VKA_CHUNK_PASS_DEFAULT 150
+static int g_balance76, g_target76;
+static struct {
+    uint64_t samples, adapted, parts, capped, tail, peak_tail, targets, timed;
+    double gap_ms;
+} g_parts76;
 static struct { VkCommandBuffer cb; uint64_t fence; VkCommandBuffer x[NCHUNK]; VkFence vf; int vf_on; } g_slot[NSLOT];   // vf: set when its commit had no timeline signal (vf_on)   // x: the command buffers a submission goes on in once it hands its first part to the queue (chunk)
 static unsigned g_slot_i;
 static int g_chunk_draws = -1, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, parts this submission, draws at its part's start
@@ -489,6 +496,13 @@ static void gpu_slot_done(unsigned slot) {   // the slot's fence is done: its tw
         // A part's GPU time is what a driver's long-command watchdog sees (the kernel ends a submission that runs too long and the device is lost): the longest ones logged
         double pms = pmax * g_ts_ns / 1e6; static double logged = 200;
         if (pms >= logged) { logged = pms * 1.25; VLOG("GPU time: a part ran %.1f ms (part %u of %u of a submission of frame %llu; the longest so far)", pms, imax + 1, np, (unsigned long long)f); }
+        // Gaps between parts, from completed timestamp queries only. This
+        // does not include waiting before the first part starts.
+        if (np > 1 && VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0)) {
+            uint64_t span = t[2 * np - 1] - t[0];
+            g_parts76.timed++;
+            if (span > busy) g_parts76.gap_ms += (span - busy) * g_ts_ns / 1e6;
+        }
         uint64_t s0 = (uint64_t)(t[0] * g_ts_ns), s1 = (uint64_t)(t[2 * np - 1] * g_ts_ns);
         atomic_fetch_add(&g_gpu[k].ns, (uint64_t)(busy * g_ts_ns)); atomic_fetch_add(&g_gpu[k].span, s1 - s0);
         if (s0 < atomic_load(&g_gpu[k].t0)) atomic_store(&g_gpu[k].t0, s0);
@@ -655,6 +669,11 @@ void vka_rp_sub_begin(uint64_t reserved) {   // known before texture prepare, no
     // the Wild's field on the Thor (Turnip): 47.2 -> 52.5 fps, head 3.4 -> 1.9 ms, GPU clock 615 -> 680 MHz; 64 for the in-pass split was worse (39 fps), 100 and 250 a
     // little worse than 150 (2026-11-21)
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 150);   // live: from the next submission
+    g_balance76 = VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0) != 0;
+    g_target76 = g_balance76 && !cont
+        ? vka_chunk_target76(g_chunk_draws, VKA_ENV("DM_VK_CHUNK_PASS", VKA_CHUNK_PASS_DEFAULT),
+                             NCHUNK, S.prior_draws76)
+        : g_chunk_draws;
     g_nx = 0; g_chunk_d0 = g_stat_draws;
     g_t_begin += now_ns() - tb0;
 }
@@ -727,7 +746,6 @@ static void chunk(void) {
 }
 // DM_VK_CHUNK_PASS's default, on its own line to change after a wider comparison: 150 since 2026-11-21 (was 600), measured only on Breath of the Wild with
 // Turnip (see DM_VK_CHUNK above). Each in-pass split ends the pass and opens it again with loadOp LOAD, a store and a load of its targets on a tiler, in every game
-#define VKA_CHUNK_PASS_DEFAULT 150   // DM_VK_CHUNK_PASS default
 // DM_VK_CHUNK_PASS=n (live; default VKA_CHUNK_PASS_DEFAULT, 0 = off): a pass that has had n draws in the part in progress is also ended there and the part submitted; the next draw opens it again over the
 // same targets (loadOp LOAD, after the pass end's barrier), so its contents and the draws' order are kept. A pass of 1,700 draws whose GPU work (14-18 ms) only began after
 // all of it was recorded then starts on the GPU while the rest is recorded. Donkey Kong Bananza's level (Adreno 840, DM_VK_GPUPROF): the extra splits cost no measurable GPU
@@ -743,8 +761,10 @@ static inline void chunk_check(void) {
     }
     if (!g_cb || g_nx >= NCHUNK) return;   // no part left: chunk() would do nothing and leave the draw count, so every later draw would end its pass
     uint64_t in = g_stat_draws - g_chunk_d0;
-    if (g_chunk_draws > 0 && in >= (uint64_t)g_chunk_draws && vka_rp_split_ok(&S.rt, S.has_rt)) { vka_rp_end(); chunk(); return; }
+    int limit = g_nx ? g_target76 : g_chunk_draws;
+    if (limit > 0 && in >= (uint64_t)limit && vka_rp_split_ok(&S.rt, S.has_rt)) { vka_rp_end(); chunk(); return; }
     int cp = VKA_ENV("DM_VK_CHUNK_PASS", VKA_CHUNK_PASS_DEFAULT);   // the default above
+    if (cp == g_chunk_draws) cp = limit;
     if (cp > 0 && in >= (uint64_t)cp && vka_rp_open_for(&S.rt, S.has_rt)) {
         uint32_t w = 0, h = 0; int dep = vka_rp_depth(&w, &h);
         if ((uint64_t)w * h >= (16ull << 20)) return;   // a 6400x6400 ink map costs ~400 MB to store and load on a tiler: never split it mid-pass for chunking
@@ -801,6 +821,27 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     int n = g_npost; g_npost = 0;
     ops = carry_take(fence, signal, ops, &n);
     if (!g_cb) { if (signal) vka_fence_cpu(signal, ops, n, post_run); else free(ops); return fence; }
+    S.prior_draws76 = g_balance76 ? g_stat_draws - g_sub_draws0 : 0;
+    if (S.prior_draws76) {
+        uint64_t tail_draws = g_stat_draws - g_chunk_d0;
+        g_parts76.samples++;
+        g_parts76.adapted += g_target76 > g_chunk_draws && g_nx > 0;
+        g_parts76.targets += g_target76 > 0 ? (unsigned)g_target76 : 0;
+        g_parts76.parts += g_nx + 1;
+        g_parts76.capped += g_nx == NCHUNK;
+        g_parts76.tail += tail_draws;
+        if (tail_draws > g_parts76.peak_tail) g_parts76.peak_tail = tail_draws;
+        if (g_parts76.samples == 300) {
+            double count = (double)g_parts76.samples;
+            VLOG("FG-V76 chunks: submissions=%llu adapted=%llu target=%.1f parts=%.1f capped=%llu tail_draws=%.1f max_tail=%llu timed=%llu gpu_gap_ms=%.3f",
+                 (unsigned long long)g_parts76.samples, (unsigned long long)g_parts76.adapted,
+                 g_parts76.targets / count, g_parts76.parts / count, (unsigned long long)g_parts76.capped,
+                 g_parts76.tail / count, (unsigned long long)g_parts76.peak_tail, (unsigned long long)g_parts76.timed,
+                 g_parts76.timed ? g_parts76.gap_ms / g_parts76.timed : -1.0);
+            vka_inst_report76();
+            memset(&g_parts76, 0, sizeof g_parts76);
+        }
+    }
     vka_ub_flush();   // flush outside-pass deferred inline uniform updates before submission end
     if (VKA_ENV("DM_VK_PARTLOG", 0) && g_nx) { char zb[400]; vka_rp_zstats(zb, sizeof zb); VLOG("last part of the submission of frame %llu: %llu draws%s", (unsigned long long)g_frame, (unsigned long long)(g_stat_draws - g_chunk_d0), zb); }
     vka_disp_settle(g_cb);   // the submission's last dispatches before the steps below and the next submission's (vka_draw.c "Dispatch order")

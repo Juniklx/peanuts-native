@@ -291,6 +291,7 @@ static void qs_stats(uint64_t ticket) {
 static void *worker_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk-replay"); vka_fp_host("vk-replay");
     t_worker = 1; int qon = qs_on();
+    uint64_t idle_sub76 = 0, idle_present76 = 0;
     for (;;) {
         uint64_t t0 = wns();
         pthread_mutex_lock(&g_mu);
@@ -308,6 +309,9 @@ static void *worker_main(void *arg) {
         g_kick = 0;
         pthread_mutex_unlock(&g_mu);
         uint64_t t1 = wns(), c1 = have && j.kind == J_SUB ? thread_cpu_ns() : 0; g_idle_ns += t1 - t0;
+        // Attribute queue idle time to the job taken next, not to GPU execution.
+        if (have && j.kind == J_SUB) idle_sub76 += t1 - t0;
+        if (have && j.kind == J_PRESENT) idle_present76 += t1 - t0;
         if (qon) qs_step(have);
         if (!have) continue;
         aff_check();
@@ -342,6 +346,10 @@ static void *worker_main(void *arg) {
         if (j.kind == J_PRESENT && j.ticket % 300 == 0) {
             VLOG("replay worker up to present %llu: busy %.1f ms a frame (submissions %.1f), idle %.1f; the game waited %.1f ms a frame for the worker",
                  (unsigned long long)j.ticket, g_busy_ns / 300e6, g_sub_ns / 300e6, g_idle_ns / 300e6, g_room_ns / 300e6);
+            if (VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0))
+                VLOG("FG-V76 replay idle ms/frame: before_submit=%.3f before_present=%.3f other=%.3f",
+                     idle_sub76 / 300e6, idle_present76 / 300e6, (g_idle_ns - idle_sub76 - idle_present76) / 300e6);
+            idle_sub76 = idle_present76 = 0;
             g_busy_ns = g_idle_ns = g_room_ns = g_sub_ns = 0;
             if (qon) qs_stats(j.ticket); }
         pthread_mutex_lock(&g_mu);
