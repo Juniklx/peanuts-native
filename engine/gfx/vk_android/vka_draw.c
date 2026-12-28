@@ -41,7 +41,7 @@ static void fbl_pass_begin(void);   // feedback loops (below, beside DY)
 static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_filter = 1, g_pass_keep = 1, g_vb_filter = 1;   // g_prof: this draw is timed (vka_draw)
 // FG-V21: restore legacy draw hot-path gates without reverting modern resource resolution.
 static int g_stage_fast, g_stage_hot_v105, g_draw_env_snapshot;
-static int g_ubo_direct74;
+static int g_ubo_direct74, g_image_walk75;
 static uint64_t g_ubo_hits74, g_ubo_misses74;
 static int g_img_trace24;
 // FG-V23: replay thread only. Set 1 and the optional set 2 have independent
@@ -161,6 +161,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     descriptor_begin_v23();
     g_img_trace24 = VKA_ENV("DM_VK_FG_IMG_TRACE", 0) != 0;
     g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
+    g_image_walk75 = VKA_ENV("DM_VK_IMAGE_WALK_V75", 0) != 0;
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
     g_stage_hot_v105 = VKA_ENV("DM_VK_STAGE_HOT_V105", 0) != 0;
     g_draw_env_snapshot = VKA_ENV("DM_VK_DRAW_ENV_SNAPSHOT", 0) != 0;
@@ -2153,6 +2154,34 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
 }
 // Each stage's bindings, walked once a draw or dispatch (walk_all): the images first used are made from them (make_images), then set 0 is written from them (bind_sets)
 static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE], has_rw_img; char why[VKA_NSTAGE][200]; vka_res r[VKA_NSTAGE][VKA_DESC_MAX]; } g_wk;   // VKA_DESC_MAX; has_rw_img
+// FG-V75: keep positions only, never texture handles or pass-dependent answers.
+// A new walk replaces the previous index before any consumer sees it.
+// Large tables, compute and failed walks keep the original linear scans.
+enum { IMAGE_WALK_LIMIT = 64 };
+typedef struct {
+    int indexed, count, writes, rw_image;
+    uint8_t slot[IMAGE_WALK_LIMIT];
+} image_walk75;
+static image_walk75 g_images75[VKA_NSTAGE];
+static uint64_t g_indexed75, g_slots75, g_images_seen75, g_linear75;
+
+static void image_index75(image_walk75 *x, const vka_res *r, int n, int enabled) {
+    x->indexed = enabled && n > 0 && n <= IMAGE_WALK_LIMIT;
+    x->count = n;
+    if (!x->indexed) return;
+    x->count = x->writes = x->rw_image = 0;
+    for (int i = 0; i < n; ++i) {
+        int rw = r[i].flags & (DMSH_VK_BF_RW | DMSH_VK_BF_ATOMIC);
+        if (rw || r[i].what == VKA_R_GMEM_LOG) x->writes = 1;
+        if (r[i].what == VKA_R_IMG && rw && r[i].tid > 0) x->rw_image = 1;
+        if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG || r[i].what == VKA_R_TBUF) && r[i].tid)
+            x->slot[x->count++] = (uint8_t)i;
+    }
+}
+static inline int image_slot75(const image_walk75 *x, int pos) {
+    return x->indexed ? x->slot[pos] : pos;
+}
+
 static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     uint64_t t0_ = g_prof ? cntvct() : 0;
     vka_texu_elem = g_draw_env_snapshot ? g_draw_texu_elem : VKA_ENV("DM_VK_TEXU_ELEM", 1);   // see vka_bind.h (live, A/B)
@@ -2161,10 +2190,21 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     if (vka_rs_on()) memset(g_rsx, 0, sizeof g_rsx);   // (rs_fetch_fix sets it for the walk's draw or dispatch)
     g_wk.has_rw_img = 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
-        vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0; if (!s) continue;
+        vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0;
+        if (!s) { g_images75[st].indexed = g_images75[st].count = 0; continue; }
         g_wk.n[st] = vka_walk_v23(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_DESC_MAX /* PEANUTS */, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st],
                                    g_simple_v23 ? &g_simple_count_v23 : NULL);
         if (g_wk.n[st] > 0) g_walk_count_v23 += (unsigned)g_wk.n[st];
+        image_walk75 *x = &g_images75[st];
+        image_index75(x, g_wk.r[st], g_wk.n[st], g_image_walk75 && st != 5);
+        if (x->indexed) {
+            ++g_indexed75;
+            g_slots75 += (unsigned)g_wk.n[st];
+            g_images_seen75 += (unsigned)x->count;
+            if (!(st == 1 && d->rast_discard)) g_wk.has_rw_img |= x->rw_image;
+            continue;
+        }
+        if (g_image_walk75 && st != 5 && g_wk.n[st] > 0) ++g_linear75;
         // fast-path check for rp_begin storeOp guard
         if (!g_wk.has_rw_img && !(st == 1 && d->rast_discard))
             for (int i = 0; i < g_wk.n[st]; i++)
@@ -2225,7 +2265,9 @@ static void tex_masks(vka_shader *const sh[VKA_NSTAGE], uint64_t tu[5], uint64_t
         int st = st_of[j]; vka_shader *s = sh[st]; if (!s) continue;
         int rg = vka_shader_tex_range(s); if (rg < 0 || rg >= 5) continue;
         vka_res *r = g_wk.r[st]; uint64_t um = 0, sm = 0, fm = 0, lo = (uint64_t)rg * DMSH_VK_STAGE_BINDINGS;
-        for (int i = 0; i < g_wk.n[st]; i++) {
+        const image_walk75 *images = &g_images75[st];
+        for (int pos = 0; pos < images->count; ++pos) {
+            int i = image_slot75(images, pos);
             if ((r[i].what != VKA_R_TEX && r[i].what != VKA_R_IMG && r[i].what != VKA_R_TBUF) || !r[i].tid || (r[i].dim & (DMSH_VK_DIM_SINT | DMSH_VK_DIM_UINT))) continue;   // texel buffers too (tbuf_view reads them in the class the module declares)
             if (r[i].desc != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && r[i].desc != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE && r[i].desc != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
                 && r[i].desc != VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER && r[i].desc != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) continue;
@@ -2251,6 +2293,12 @@ static struct { uint64_t *w; size_t n, cap; } g_pd[2];
 static uint64_t g_pd_skip, g_pd_push, g_pd_skip_all, g_pd_push_all, g_pd_delta_w, g_pd_delta_all;
 // The replay statistics' line: driver segments bound again (DM_VK_DRV_MEMO) and pushes skipped since the last line
 void vka_drv_memo_stats(char *b, size_t n) {
+    if (g_indexed75 || g_linear75) {
+        VLOG("FG-V75 image walk: indexed_stages=%llu linear_stages=%llu bindings=%llu candidates=%llu",
+             (unsigned long long)g_indexed75, (unsigned long long)g_linear75,
+             (unsigned long long)g_slots75, (unsigned long long)g_images_seen75);
+        g_indexed75 = g_slots75 = g_images_seen75 = g_linear75 = 0;
+    }
     if (g_ubo_hits74 || g_ubo_misses74) {
         VLOG("FG-V74 UBO: direct=%llu fallback=%llu", (unsigned long long)g_ubo_hits74, (unsigned long long)g_ubo_misses74);
         g_ubo_hits74 = g_ubo_misses74 = 0;
@@ -2547,10 +2595,11 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
         if (!sh[st]) continue;
         const vka_res *r = g_wk.r[st];
         // single-pass image preparation over stage bindings
-        for (int i = 0; i < g_wk.n[st]; i++) {
+        const image_walk75 *images = &g_images75[st];
+        for (int pos = 0; pos < images->count; ++pos) {
+            int i = image_slot75(images, pos);
             if ((r[i].what != VKA_R_TEX && r[i].what != VKA_R_IMG) || !r[i].tid || r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER || r[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) continue;
-            int is_buf = vka_tex_id_is_buffer(r[i].tid);
-            if (tbuf_gw && is_buf && r[i].desc != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && tbuf_img_gpu(r[i].tid, r[i].dim)) {
+            if (tbuf_gw && r[i].desc != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && vka_tex_id_is_buffer(r[i].tid) && tbuf_img_gpu(r[i].tid, r[i].dim)) {
                 if (r[i].what == VKA_R_TEX && tbuf_img_make(r[i].tid, r[i].dim, dry)) { any = 1; if (dry) return 1; }
             } else if (vka_tex_id_pending_rec(r[i].tid, r[i].dim) || (r[i].what == VKA_R_IMG && vka_tex_id_storage_pending(r[i].tid))) {
                 any = 1; if (dry) return 1;
@@ -2654,6 +2703,10 @@ static int draw_writes(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st] || (st == 1 && d->rast_discard)) continue;
         if (g_wk.n[st] < 0) return 1;   // failed resource walk may write
+        if (g_images75[st].indexed) {
+            if (g_images75[st].writes) return 1;
+            continue;
+        }
         const vka_res *r = g_wk.r[st];
         for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].flags & (DMSH_VK_BF_RW | DMSH_VK_BF_ATOMIC)) || r[i].what == VKA_R_GMEM_LOG) return 1;   // read-only VKA_R_IMG does not write memory (vk_android_build.py sets DMSH_VK_BF_RW on OpImageWrite / atomics)
     }
@@ -2667,7 +2720,11 @@ static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
         if (!sh[st] || (st == 1 && d->rast_discard)) continue;
         if ((g_wk.pool[st] & VKA_POOL_READS) || g_wk.n[st] < 0) return 1;   // pool bit only
         const vka_res *r = g_wk.r[st];
-        for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass_rec(r[i].tid, r[i].dim)) return 1;
+        const image_walk75 *images = &g_images75[st];
+        for (int pos = 0; pos < images->count; ++pos) {
+            int i = image_slot75(images, pos);
+            if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass_rec(r[i].tid, r[i].dim)) return 1;
+        }
     }
     return 0;
 }
@@ -2675,7 +2732,11 @@ static int depth_sampled(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) 
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st] || (st == 1 && d->rast_discard)) continue;
         const vka_res *r = g_wk.r[st];
-        for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass_rec(r[i].tid, r[i].dim) == 2) return 1;
+        const image_walk75 *images = &g_images75[st];
+        for (int pos = 0; pos < images->count; ++pos) {
+            int i = image_slot75(images, pos);
+            if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass_rec(r[i].tid, r[i].dim) == 2) return 1;
+        }
     }
     return 0;
 }
