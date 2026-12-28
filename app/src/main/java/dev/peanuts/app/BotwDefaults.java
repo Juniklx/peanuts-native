@@ -42,6 +42,7 @@ final class BotwDefaults {
         "DM_VK_PACE_LOG=1000",
         "DM_VK_CHUNK=125",
         "DM_VK_CHUNK_PASS=125",
+        "DM_VK_CHUNK_BALANCE_V76=1",
         "DM_VK_PRUNE_MS=3",
         "DM_VK_GIVEBACK_SMALL=1",
         "DM_LSFG_PAIR_BARRIERS=1",

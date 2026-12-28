@@ -20,11 +20,13 @@ public final class BotwDefaultsTest {
         check("1".equals(m.get("DM_VK_ENC_SINGLE_V73")));
         check("1".equals(m.get("DM_VK_UBO_DIRECT_V74")));
         check("1".equals(m.get("DM_VK_IMAGE_WALK_V75")));
+        check("1".equals(m.get("DM_VK_CHUNK_BALANCE_V76")));
+        check("125".equals(m.get("DM_VK_CHUNK")) && "125".equals(m.get("DM_VK_CHUNK_PASS")));
         check("0".equals(m.get("DM_VK_FG_IMG_TRACE")));
         check("1000".equals(m.get("DM_VK_PACE_LOG")));
         // Push deltas follow the driver's default. Mode and quality stay user-controlled.
         check(!m.containsKey("DM_VK_PUSH_DELTA") && !m.containsKey("DM_OPMODE"));
-        for (String key : new String[]{"DM_VK_ENC_SINGLE_V73","DM_VK_UBO_DIRECT_V74","DM_VK_IMAGE_WALK_V75","DM_VK_PACE_LOG"}) {
+        for (String key : new String[]{"DM_VK_ENC_SINGLE_V73","DM_VK_UBO_DIRECT_V74","DM_VK_IMAGE_WALK_V75","DM_VK_CHUNK_BALANCE_V76","DM_VK_PACE_LOG"}) {
             env.add(key+"=0");
             check("0".equals(map(env).get(key)));
         }
