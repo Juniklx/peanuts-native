@@ -87,7 +87,11 @@ int main(void) {
     g_rlc.s[slot] = placed;
     epoch83=vka_ubo83_epoch();
     VkDescriptorBufferInfo bi;
-    assert(epoch83 && !fast(0,0x3100,256,0,0,&bi));
+    assert(epoch83 && fast(0,0x3100,256,0,0,&bi)==2 && !total83 && !fills83);
+    assert(fast(0,0x3200,256,0,0,&bi)==1 && !hits83);
+    slots83[0][0]=(ubo83_span){0}; g_ubs_place=0;
+    epoch83=NULL; assert(!fast(0,0x3100,256,0,0,&bi));
+    epoch83=vka_ubo83_epoch();
     mode83=2;
     assert(fast(0,0x3100,256,0,0,&bi)==2);
     assert(fast(0,0x3200,256,0,0,&bi)==1);

@@ -14,6 +14,29 @@
 #include "vka_ground81.h"
 #include "vka_write82.h"
 #include "vka_ubo83.h"
+#include "vka_retry84.h"
+#include <pthread.h>
+#include <string.h>
+// Exchange whole submission counts once per window, never lock per draw.
+static _Atomic int phase84;
+static pthread_mutex_t lock84 = PTHREAD_MUTEX_INITIALIZER;
+static retry84_counts totals84[4];
+int vka_retry84_begin(int previous, const retry84_counts *c) {
+    if (previous && c->candidates) {
+        pthread_mutex_lock(&lock84);
+        retry84_counts *t = &totals84[previous-1];
+        t->candidates += c->candidates;
+        t->limited += c->limited;
+        t->retries += c->retries;
+        t->starts += c->starts;
+        t->joins += c->joins;
+        t->retry_starts += c->retry_starts;
+        t->retry_joins += c->retry_joins;
+        pthread_mutex_unlock(&lock84);
+    }
+    return atomic_load(&phase84);
+}
+
 static _Atomic int phase83;
 static _Atomic unsigned calls83[2], reused83, filled83;
 int vka_ubo83_begin(int previous, unsigned total, unsigned hits, unsigned fills) {
@@ -313,6 +336,15 @@ static void pace_tick(double period_s) {
         atomic_store(&published80, 0);
     }
     // Reuse V81's balanced schedule with independent state and no GPU probes.
+    static ground81_state inst84;
+    int run84 = inst84.block < 4 && ms == 1000 && VKA_ENV("DM_VK_RETRY_AB_V84", 0) == 1 &&
+        !VKA_ENV("DM_LSFG", 0) && VKA_ENV("DM_VK_INSTANCE", 0) && VKA_ENV("DM_VK_INSTANCE_VS_V78", 0) == 1 &&
+        !VKA_ENV("DM_VK_SWEEP_V80", 0) && !VKA_ENV("DM_VK_GROUND_AB_V81", 0) &&
+        !VKA_ENV("DM_VK_WRITE_AB_V82", 0) && !VKA_ENV("DM_VK_UBO_AB_V83", 0);
+    if (!run84 && inst84.warm && inst84.block < 4) {
+        retry84_step(&inst84, 0);
+        atomic_store(&phase84, 0);
+    }
     static ground81_state ubo83;
     int run83 = ubo83.block < 4 && ms == 1000 && VKA_ENV("DM_VK_UBO_AB_V83", 0) == 1 &&
         !VKA_ENV("DM_LSFG", 0) && !VKA_ENV("DM_VK_SWEEP_V80", 0) && !VKA_ENV("DM_VK_GROUND_AB_V81", 0) &&
@@ -368,6 +400,23 @@ static void pace_tick(double period_s) {
         if (!valid && p) VLOG("FG-V80 interrupted: discard partial block %d", sweep.block + 1);
         atomic_store(&published80, advance80(&sweep, valid));
         if (sweep.block == 12) VLOG("FG-V80 complete: restored V79");
+    }
+    if (run84) {
+        int block = atomic_load(&phase84);
+        int valid = nf >= 15 && s <= 1.5 && draws >= P.draws0 && (draws - P.draws0) / nf >= 3500;
+        pthread_mutex_lock(&lock84);
+        retry84_counts t = totals84[inst84.block];
+        unsigned mixed = 0;
+        for (int i = 0; i < 4; i++) if (i != inst84.block) mixed += totals84[i].candidates;
+        memset(totals84, 0, sizeof totals84);
+        pthread_mutex_unlock(&lock84);
+        if (block && inst84.tick >= 2 && (!t.candidates || mixed)) valid = 0;
+        if (block) VLOG("FG-V84 retry: frame=%llu block=%d mode=%c sample=%d candidates=%u limited=%u retries=%u starts=%u joins=%u retry_starts=%u retry_joins=%u fps=%.3f thermal=%d valid=%d",
+            (unsigned long long)f, block, retry84_enabled(block) ? 'B' : 'A',
+            valid && inst84.tick >= 2 ? inst84.tick - 1 : 0, t.candidates, t.limited, t.retries,
+            t.starts, t.joins, t.retry_starts, t.retry_joins, nf / s, th, valid);
+        atomic_store(&phase84, retry84_step(&inst84, valid));
+        if (inst84.block == 4) VLOG("FG-V84 complete: restored V78 throttle");
     }
     if (run83) {
         int p = ground81_phase(ubo83);

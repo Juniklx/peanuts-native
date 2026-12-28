@@ -12,6 +12,7 @@
 #include "vka_ground81.h"
 #include "vka_write82.h"
 #include "vka_ubo83.h"
+#include "vka_retry84.h"
 static ubo83_span slots83[2][64];
 static const _Atomic uint64_t *epoch83;
 static int mode83;
@@ -184,7 +185,9 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
     mode83 = vka_ubo83_begin(mode83, total83, hits83, fills83);
     total83 = hits83 = fills83 = 0;
-    epoch83 = mode83 == 2 && g_ubo_direct74 ? vka_ubo83_epoch() : NULL;
+    // Outside the V83 comparison, reuse the same path without publishing trial counters.
+    int span83 = VKA_ENV("DM_VK_UBO_SPAN_V83", 0) == 1 && !VKA_ENV("DM_VK_UBO_AB_V83", 0);
+    epoch83 = (span83 || mode83 == 2) && g_ubo_direct74 ? vka_ubo83_epoch() : NULL;
     g_stage_hot_v105 = VKA_ENV("DM_VK_STAGE_HOT_V105", 0) != 0;
     g_draw_env_snapshot = VKA_ENV("DM_VK_DRAW_ENV_SNAPSHOT", 0) != 0;
     if (getenv("DM_VK_SB_PEEK")) g_stage_diag |= 1;
@@ -2028,16 +2031,15 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             r[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && r[i].what == VKA_R_BUF &&
             !atomic_load_explicit(&g_nsbw, memory_order_relaxed)) {
             int direct83 = 0;
-            if (mode83 && st < 2 && !r[i].elem) {
-                ++total83;
+            if ((mode83 || epoch83) && st < 2 && !r[i].elem) {
+                if (mode83) ++total83;
                 if (epoch83) {
                     ubo83_span *slot = &slots83[st][r[i].binding & 63u];
                     direct83 = ubo83_probe(slot, epoch83, r[i].addr, r[i].size, V.ub_range, V.ub_align, bi);
                     // Deferred updates must still build or reuse the current pass's shadow.
                     if (direct83 && UB.q.n && ub_overlaps(r[i].addr, r[i].size)) direct83 = 0;
                     if (direct83) {
-                        hits83 += direct83 == 1;
-                        fills83 += direct83 == 2;
+                        if (mode83) { hits83 += direct83 == 1; fills83 += direct83 == 2; }
                         ++g_ubs_place;
                     }
                 }
@@ -3088,13 +3090,29 @@ typedef struct {
     vka_shader *vs, *fs, *variant;
     uint32_t binding;
     int slot, fast;
-    unsigned starts, joined;
+    unsigned starts, joined, limited84;
+    int retry84;
 } vs78_pair;
+static int block84;
+static retry84_counts counts84;
+static void start84(vs78_pair *pair) {
+    ++pair->starts;
+    if (block84) { ++counts84.starts; counts84.retry_starts += pair->retry84; }
+}
+static void join84(vs78_pair *pair) {
+    ++pair->joined;
+    if (block84) { ++counts84.joins; counts84.retry_joins += pair->retry84; }
+}
 static vs78_pair pairs78[128];
 static struct { unsigned submissions, candidates, refused, throttled, no_variant, pending, started, full, fast; } stats78;
 static void vs78_begin(void) {
     int enabled = VKA_ENV("DM_VK_INSTANCE_VS_V78", 0) == 1;
-    if (enabled != g_vs78 || stats78.submissions >= 300) {
+    int next84 = vka_retry84_begin(block84, &counts84);
+    if (block84) counts84 = (retry84_counts){0};
+    // RUN is already invalidated. Give each block independent feedback.
+    int changed84 = next84 != block84;
+    block84 = next84;
+    if (changed84 || enabled != g_vs78 || stats78.submissions >= 300) {
         if (g_vs78) VLOG("FG-V78 VS: submissions=%u candidates=%u refused=%u throttled=%u no_variant=%u no_pipeline=%u started=%u full_joined=%u fast_joined=%u",
             stats78.submissions, stats78.candidates, stats78.refused, stats78.throttled, stats78.no_variant, stats78.pending,
             stats78.started, stats78.full, stats78.fast);
@@ -3278,6 +3296,7 @@ static int vs78_slot(const vka_shader *vs, const vka_shader *fs, uint32_t bindin
 static vs78_pair *vs78_lookup(vka_shader *vs, vka_shader *fs, uint32_t binding) {
     unsigned slot = (unsigned)((vs->key ^ fs->key ^ binding) * 0x9e3779b97f4a7c15ull >> 57);
     stats78.candidates++;
+    if (block84) ++counts84.candidates;
     for (unsigned i = 0; i < 8; ++i) {
         vs78_pair *r = &pairs78[(slot + i) & 127];
         if (!r->vs) {
@@ -3289,7 +3308,17 @@ static vs78_pair *vs78_lookup(vka_shader *vs, vka_shader *fs, uint32_t binding) 
         if (r->slot < 0) break;
         if (!r->variant) { stats78.no_variant++; return NULL; }
         // Avoid paying for singleton indirect draws throughout a scene.
-        if (r->starts >= 32 && r->joined * 2 < r->starts) { stats78.throttled++; return NULL; }
+        r->retry84 = 0;
+        if (r->starts >= 32 && r->joined * 2 < r->starts) {
+            if (block84) ++counts84.limited;
+            if (!retry84_enabled(block84) || (++r->limited84 & 15u)) {
+                stats78.throttled++;
+                return NULL;
+            }
+            // Admission only. The existing pipeline, range, snapshot and join guards still apply.
+            ++counts84.retries;
+            r->retry84 = 1;
+        }
         return r;
     }
     stats78.refused++;
@@ -3317,7 +3346,7 @@ static int inst_fast(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scis
         if (dv != (int64_t)f.addr - (int64_t)RUN.up.addr || f.size != RUN.up.size ||
             (uint64_t)dv + RUN.base.w[RUN.wp].c > RUN.win_p) return 0;
     } else {
-        RUN.solo->joined++; stats78.fast++;
+        join84(RUN.solo); stats78.fast++;
     }
     RUN.table[RUN.n++] = (uint32_t)(dv / 16); RUN.args[1] = RUN.n;
     memset(d->ubo_dirty, 0, sizeof d->ubo_dirty);
@@ -4523,7 +4552,7 @@ DRAW_STEP void draw_emit(draw_st *c) {
         } else if (ijoin) {   // the run's next object: its offset in the table, one more instance; nothing recorded unless something was since the run's last draw
             if (vka_enc_total() == RUN.mark) {
                 RUN.table[RUN.n++] = (uint32_t)(i_d / 16); RUN.args[1] = RUN.n;
-                if (RUN.solo) { RUN.solo->joined++; stats78.full++; }
+                if (RUN.solo) { join84(RUN.solo); stats78.full++; }
                 else if (g_inst_stats76) g_i76.joined++;
                 g_inst_joined++; g_draws++; inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 0); PT(8); return;
             }
@@ -4546,7 +4575,7 @@ DRAW_STEP void draw_emit(draw_st *c) {
         else if (istart) {   // the run's first draw: indirect, its instance count raised by the draws that join
             RUN.args[0] = (uint32_t)di->count; RUN.args[1] = 1; RUN.args[2] = 0; RUN.args[3] = (uint32_t)di->base_vertex; RUN.args[4] = 0;
             vk.vkCmdDrawIndexedIndirect(g_cb, i_aa.buf, i_aa.off, 1, 20); RUN.mark = vka_enc_total(); RUN.open = 1; g_inst_runs++;   // bounded draw ranges
-            if (RUN.solo) { RUN.solo->starts++; stats78.started++; }
+            if (RUN.solo) { start84(RUN.solo); stats78.started++; }
             else if (g_inst_stats76) g_i76.started++;
             inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 1);
         } else { if (tfc) vka_tf_begin(g_cb); vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst); if (tfc) vka_tf_end(g_cb); }   // tfc: the transform feedback capture around it (vka_tf.c)

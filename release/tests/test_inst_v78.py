@@ -20,6 +20,9 @@ code = r'''
 #include <stdlib.h>
 #include <vulkan/vulkan_core.h>
 #include "vka_bind.h"
+#include "vka_retry84.h"
+#include <stdatomic.h>
+#include <pthread.h>
 typedef int p_set_rt, p_scissor, vka_gmem_gen_t;
 typedef struct { vka_bstate b; struct { uint64_t address, size; } vbuf[16]; uint32_t bind_gen, ubo_dirty[VKA_NSTAGE]; } vka_dstate;
 typedef struct { int ind, mdi_cnt, count, base_vertex, itype, prim, instances, base_instance; uint64_t ibuf; } p_draw_idx;
@@ -62,6 +65,8 @@ static struct { void (*dummy)(void); } vk = {noop};
 #define VKA_ENV(k,d) mode
 #define VLOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
 '''
+perf = (vk / "vka_perf.c").read_text()
+code += perf[perf.index("static _Atomic int phase84;"):perf.index("static _Atomic int phase83;")]
 code += section("enum { INST_LOC =", "// The instanced variant of shader")
 code += section("static int vs78_slot(", "// The index buffer of a direct indexed draw")
 code += r'''
@@ -160,6 +165,34 @@ int main(void) {
     assert(fast() && RUN.table[2]==1 && stats78.fast==1);
     for (int i=0;i<300;i++) vs78_begin();
     assert(stats78.submissions==1 && !stats78.started && !stats78.fast && !stats78.throttled);
+    ground81_state schedule={0};
+    for (int i=0;i<5;i++) retry84_step(&schedule,1);
+    assert(retry84_step(&schedule,0)==0);
+    for (int i=0;i<4;i++) assert(!retry84_step(&schedule,1));
+    for (int b=1;b<=4;b++) {
+        for (int i=0;i<8;i++) assert(retry84_step(&schedule,1)==b);
+        phase84=b; vs78_begin();
+        vs78_pair *r=vs78_lookup(&vs,&fs,2);
+        assert(r && !r->starts && !r->joined);
+        r->starts=32; r->joined=15;
+        int trial=b==2 || b==3;
+        for (int j=1;j<=64;j++) {
+            vs78_pair *q=vs78_lookup(&vs,&fs,2);
+            assert(!!q==(trial && j%16==0));
+            if (q) { assert(q->retry84); start84(q); }
+        }
+        assert(counts84.retries==(trial?4u:0u));
+        if (trial) { join84(r); assert(counts84.retry_joins==1); }
+        r->joined=r->starts;
+        assert(vs78_lookup(&vs,&fs,2)==r && !r->retry84);
+        start84(r); join84(r);
+        vs78_begin();
+        assert(totals84[b-1].limited==64 && totals84[b-1].retry_starts==(trial?4u:0u));
+        assert(totals84[b-1].joins==(trial?2u:1u));
+    }
+    phase84=retry84_step(&schedule,1); vs78_begin();
+    assert(!block84 && schedule.block==4 && !retry84_step(&schedule,1));
+    puts("V84: ABBA, interruptions, retry budget, pair reset and counters passed");
     return 0;
 }
 '''
