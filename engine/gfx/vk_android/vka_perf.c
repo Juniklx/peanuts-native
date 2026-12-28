@@ -13,6 +13,18 @@
 
 #include "vka_ground81.h"
 #include "vka_write82.h"
+#include "vka_ubo83.h"
+static _Atomic int phase83;
+static _Atomic unsigned calls83[2], reused83, filled83;
+int vka_ubo83_begin(int previous, unsigned total, unsigned hits, unsigned fills) {
+    if (previous && total) {
+        atomic_fetch_add(&calls83[previous-1], total);
+        if (hits) atomic_fetch_add(&reused83, hits);
+        if (fills) atomic_fetch_add(&filled83, fills);
+    }
+    return atomic_load(&phase83);
+}
+
 // Only publish counters at submission boundaries, never atomically per binding.
 static _Atomic int phase82;
 static _Atomic unsigned writes82[2], reused82;
@@ -301,6 +313,15 @@ static void pace_tick(double period_s) {
         atomic_store(&published80, 0);
     }
     // Reuse V81's balanced schedule with independent state and no GPU probes.
+    static ground81_state ubo83;
+    int run83 = ubo83.block < 4 && ms == 1000 && VKA_ENV("DM_VK_UBO_AB_V83", 0) == 1 &&
+        !VKA_ENV("DM_LSFG", 0) && !VKA_ENV("DM_VK_SWEEP_V80", 0) && !VKA_ENV("DM_VK_GROUND_AB_V81", 0) &&
+        !VKA_ENV("DM_VK_WRITE_AB_V82", 0) && VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) &&
+        VKA_ENV("DM_VK_STAGE_FAST", 0) && VKA_ENV("DM_VK_STAGE_HOT_V105", 0);
+    if (!run83 && ubo83.warm && ubo83.block < 4) {
+        ground81_step(&ubo83, 0);
+        atomic_store(&phase83, 0);
+    }
     static ground81_state desc82;
     int run82 = desc82.block < 8 && ms == 1000 && VKA_ENV("DM_VK_WRITE_AB_V82", 0) == 1 &&
         !VKA_ENV("DM_LSFG", 0) && !VKA_ENV("DM_VK_SWEEP_V80", 0) && !VKA_ENV("DM_VK_GROUND_AB_V81", 0);
@@ -347,6 +368,19 @@ static void pace_tick(double period_s) {
         if (!valid && p) VLOG("FG-V80 interrupted: discard partial block %d", sweep.block + 1);
         atomic_store(&published80, advance80(&sweep, valid));
         if (sweep.block == 12) VLOG("FG-V80 complete: restored V79");
+    }
+    if (run83) {
+        int p = ground81_phase(ubo83);
+        unsigned a = atomic_exchange(&calls83[0], 0), b = atomic_exchange(&calls83[1], 0);
+        unsigned hits = atomic_exchange(&reused83, 0), fills = atomic_exchange(&filled83, 0);
+        int valid = nf >= 15 && s <= 1.5 && draws >= P.draws0 && (draws - P.draws0) / nf >= 3500;
+        if (p && ubo83.tick >= 2 && (p == 2 ? (!b || a) : (!a || b))) valid = 0;
+        if (p) VLOG("FG-V83 UBO: frame=%llu block=%d mode=%c sample=%d baseline=%u trial=%u reused=%u filled=%u fps=%.3f thermal=%d valid=%d",
+            (unsigned long long)f, ubo83.block + 1, p == 2 ? 'B' : 'A',
+            valid && ubo83.tick >= 2 ? ubo83.tick - 1 : 0, a, b, hits, fills, nf / s, th, valid);
+        int next = ground81_step(&ubo83, valid);
+        atomic_store(&phase83, ubo83.block == 4 ? 0 : next);
+        if (ubo83.block == 4) VLOG("FG-V83 complete: restored V74 lookup");
     }
     if (run82) {
         int p = ground81_phase(desc82);

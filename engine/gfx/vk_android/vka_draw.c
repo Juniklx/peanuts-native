@@ -11,6 +11,11 @@
 #include "vka_ui40.h"
 #include "vka_ground81.h"
 #include "vka_write82.h"
+#include "vka_ubo83.h"
+static ubo83_span slots83[2][64];
+static const _Atomic uint64_t *epoch83;
+static int mode83;
+static unsigned total83, hits83, fills83;
 static int mode82;
 static unsigned total82, hits82;
 #include "vka_draw_range.h"   // bounded draw ranges
@@ -177,6 +182,9 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_inst_stats76 = VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0) != 0;
     g_image_walk75 = VKA_ENV("DM_VK_IMAGE_WALK_V75", 0) != 0;
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
+    mode83 = vka_ubo83_begin(mode83, total83, hits83, fills83);
+    total83 = hits83 = fills83 = 0;
+    epoch83 = mode83 == 2 && g_ubo_direct74 ? vka_ubo83_epoch() : NULL;
     g_stage_hot_v105 = VKA_ENV("DM_VK_STAGE_HOT_V105", 0) != 0;
     g_draw_env_snapshot = VKA_ENV("DM_VK_DRAW_ENV_SNAPSHOT", 0) != 0;
     if (getenv("DM_VK_SB_PEEK")) g_stage_diag |= 1;
@@ -2019,7 +2027,22 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         if (g_stage_hot_v105 && !(diag & 3u) &&
             r[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && r[i].what == VKA_R_BUF &&
             !atomic_load_explicit(&g_nsbw, memory_order_relaxed)) {
-            if (!ubo_desc(r[i].addr, r[i].size, bi))
+            int direct83 = 0;
+            if (mode83 && st < 2 && !r[i].elem) {
+                ++total83;
+                if (epoch83) {
+                    ubo83_span *slot = &slots83[st][r[i].binding & 63u];
+                    direct83 = ubo83_probe(slot, epoch83, r[i].addr, r[i].size, V.ub_range, V.ub_align, bi);
+                    // Deferred updates must still build or reuse the current pass's shadow.
+                    if (direct83 && UB.q.n && ub_overlaps(r[i].addr, r[i].size)) direct83 = 0;
+                    if (direct83) {
+                        hits83 += direct83 == 1;
+                        fills83 += direct83 == 2;
+                        ++g_ubs_place;
+                    }
+                }
+            }
+            if (!direct83 && !ubo_desc(r[i].addr, r[i].size, bi))
                 *bi = V.null_desc ? (VkDescriptorBufferInfo){VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}
                                  : (VkDescriptorBufferInfo){g_zero.buf, g_zero.off, 65536};
             w->pBufferInfo = bi;

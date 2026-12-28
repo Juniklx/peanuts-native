@@ -17,6 +17,7 @@
 // that long in its own NVN calls). A lookup misses no segment by this: a pool's range is not in the table until its placement ends, and no command can use the pool before
 // gpb_pool_need returns.
 #include "vka.h"
+#include "vka_ubo83.h"
 #include "../nvn/nvn_gpu.h"
 #include "../nvn/nvn_dirty.h"
 #include "vka_place.h"
@@ -1070,6 +1071,17 @@ void vka_mem_rec_thread(void) {
 }
 static inline unsigned lookup_slot(uintptr_t a) {
     return (unsigned)((uint64_t)(a >> 16) * 0x9E3779B97F4A7C15ull >> 54);
+}
+
+const _Atomic uint64_t *vka_ubo83_epoch(void) {
+    return __builtin_thread_pointer() == atomic_load_explicit(&g_rlc_tp, memory_order_relaxed) ? &g_sg_gen : NULL;
+}
+int vka_ubo83_fill(ubo83_span *s, uint64_t addr, uint64_t gen) {
+    if (!vka_ubo83_epoch() || g_rlc.gen != gen) return 0;
+    const seg_t *e = &g_rlc.s[lookup_slot(addr)];
+    if (addr < e->lo || addr >= e->hi) return 0;
+    *s = (ubo83_span){gen, e->lo, e->hi, e->boff, e->buf};
+    return 1;
 }
 
 // Direct placements take precedence over virtual pools in gpu_addr_run.
