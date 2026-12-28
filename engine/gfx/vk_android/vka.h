@@ -513,6 +513,10 @@ void vka_disp_census(uint64_t frame);   // the dispatches since the last call by
 void vka_dobj_census(uint64_t frame);   // DM_VK_DISP_OBJ: the dispatch objects line(s), every 600 frames (vka_draw.c)
 // DM_VK_GPUPROF (vka_gprof.c): GPU timestamps between the steps of a profiled frame
 extern int vka_gp_active;
+// Replay worker only. Automatic diagnostics never change the user's live switches.
+extern int vka_diag77_active;
+void vka_diag77_submission(uint64_t draws);
+void vka_inst_report77(void);
 void vka_gp_crash64(uint64_t frame);
 int vka_gp_split(void);   // DM_VK_GPUPROF_SPLIT of the frame being profiled, 0 when none is
 void vka_gp_mark(VkCommandBuffer cb, const char *file, int line);

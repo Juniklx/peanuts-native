@@ -159,9 +159,55 @@ static void report(void) {
     for (int j = 0; j < nsite && ln < sizeof line; j++) ln += (size_t)snprintf(line + ln, sizeof line - ln, " %s:%d %dx %.2fms;", site[j].f, site[j].l, site[j].n, site[j].ms);
     VLOG("gpu prof: by site:%s", line);
 }
+// Count large submissions to exclude most loading screens. Change phase only
+// at a frame boundary, even when a frame has multiple queues/submissions.
+enum { BASE77 = 1350, DURATION77 = 600, PERIOD77 = 120 };
+static struct { unsigned heavy; uint64_t last, start, report; int enabled, done; } diag77;
+int vka_diag77_active;
+void vka_diag77_submission(uint64_t draws) {
+    if (diag77.enabled && diag77.heavy < BASE77 && draws >= 3000) ++diag77.heavy;
+}
+static void diag77_begin(uint64_t frame, int enabled) {
+    if (!enabled) {
+        if (vka_diag77_active) {
+            vka_inst_report77();
+            VLOG("FG-V77 diagnostics: interrupted frame=%llu", (unsigned long long)frame);
+        }
+        vka_diag77_active = 0;
+        memset(&diag77, 0, sizeof diag77);
+        return;
+    }
+    if (!diag77.enabled) {
+        diag77.enabled = 1;
+        VLOG("FG-V77 diagnostics: baseline frame=%llu", (unsigned long long)frame);
+    }
+    if (diag77.done || frame <= diag77.last) return;
+    diag77.last = frame;
+    if (diag77.heavy < BASE77) return;
+    if (!vka_diag77_active) {
+        vka_diag77_active = 1;
+        diag77.start = diag77.report = frame;
+        VLOG("FG-V77 diagnostics: begin frame=%llu heavy=%u", (unsigned long long)frame, diag77.heavy);
+    }
+    int done = frame - diag77.start >= DURATION77;
+    if (done || frame - diag77.report >= PERIOD77) {
+        vka_inst_report77();
+        diag77.report = frame;
+    }
+    if (done) {
+        vka_diag77_active = 0;
+        diag77.done = 1;
+        VLOG("FG-V77 diagnostics: end frame=%llu", (unsigned long long)frame);
+    }
+}
+static int diag77_interval(int every) {
+    return every == -1 && vka_diag77_active ? PERIOD77 : every;
+}
 // gpb_sub_begin, after the command buffer begins: arms the profile at a new frame, reports a finished one
 void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
     if (g_sub_frame_set) frame = g_sub_frame;
+    if (VKA_ENV("DM_VK_DIAG_V77", 0)) diag77_begin(frame, 1);
+    else if (diag77.enabled) diag77_begin(frame, 0);
     if (g_state == 2 && vka_done() >= g_fence) { report(); g_state = 0; }
     if (g_state == 1 && frame != g_frame) { g_state = 2; vka_gp_active = 0; g_cb = VK_NULL_HANDLE; }
     if (g_state == 2 && vka_done() >= g_fence) { report(); g_state = 0; }
@@ -170,9 +216,11 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
         auto64 = every == -1 && seen64 && crash64_due(frame, seen64, g_last_frame, samples64) &&
                  VKA_ENV("DM_VK_CRASH_GPU_V64", 0) == 1;
         if (auto64) every = CRASH64_INTERVAL;
+        else every = diag77_interval(every);
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
         g_state = 1; g_frame = g_last_frame = frame; g_n = 0; vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
         if (auto64) ++samples64;
+        if (vka_diag77_active) VLOG("FG-V77 GPU sample: frame=%llu", (unsigned long long)frame);
         g_split = auto64 ? 0 : VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;
         g_reset(cb, g_qp, 0, NQ);
     }

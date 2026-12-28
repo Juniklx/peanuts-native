@@ -821,6 +821,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     int n = g_npost; g_npost = 0;
     ops = carry_take(fence, signal, ops, &n);
     if (!g_cb) { if (signal) vka_fence_cpu(signal, ops, n, post_run); else free(ops); return fence; }
+    vka_diag77_submission(g_stat_draws - g_sub_draws0);
     S.prior_draws76 = g_balance76 ? g_stat_draws - g_sub_draws0 : 0;
     if (S.prior_draws76) {
         uint64_t tail_draws = g_stat_draws - g_chunk_d0;

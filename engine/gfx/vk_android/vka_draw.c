@@ -94,6 +94,7 @@ static int draw_delta_default(void) {
 static int g_prof_all, g_prof_every;   // DM_VK_PROF: every draw timed; the pace line's sample (DM_VK_PACE_PROF): one draw in g_prof_every
 static int g_vin_skip = 1;             // DM_VK_VIN_SKIP (vin_build_kept)
 static int g_inst_stats76;
+static void ss_begin77(void);
 static int g_inst_on;   // DM_VK_INSTANCE (the instanced runs below)
 uint64_t vka_n_rp;   // render passes the draws opened (vka_exec.c replay statistics)
 static uint64_t g_draws, g_skipped, g_dispatches;
@@ -162,6 +163,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     descriptor_begin_v23();
     g_img_trace24 = VKA_ENV("DM_VK_FG_IMG_TRACE", 0) != 0;
     g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
+    ss_begin77();
     g_inst_stats76 = VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0) != 0;
     g_image_walk75 = VKA_ENV("DM_VK_IMAGE_WALK_V75", 0) != 0;
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
@@ -3037,30 +3039,81 @@ static int inst_same_draw(const isnap *s, VkBuffer ib, VkDeviceSize io, VkIndexT
     for (int st = 0; st < 16; st++) if (VI.used >> st & 1 && (s->va[st] != d->vbuf[st].address || s->vs[st] != d->vbuf[st].size)) return 0;
     return 1;
 }
-// g_w against snapshot s: 2 = the same but for one vertex uniform write and one pixel uniform write moved by the same amount (*wv, *wp, *delta); 0 = otherwise.
-// With want_v / want_p given (a run's moved writes) only those may differ
-static int inst_cmp(const isnap *s, uint32_t *wv, uint32_t *wp, int64_t *delta, int fixed) {
-    if (g_w.n != s->nw) return 0;
+// First failing condition only. Count the same-draw start candidates, never
+// joins of an open run. A compatible pair still needs a variant and a window.
+enum reason77 { I77_OK, I77_COUNT, I77_META, I77_IMAGE, I77_OTHER, I77_BUFFER, I77_RANGE,
+                I77_MANY, I77_NONE, I77_VS, I77_FS, I77_SINGLE, I77_STAGE, I77_DELTA, I77_VERTEX, I77_FIXED };
+typedef struct { uint64_t vs, fs; unsigned total, counts[I77_FIXED + 1]; } pair77;
+static pair77 pairs77[256], total77;
+static unsigned missed77;
+static void record77(uint64_t vs, uint64_t fs, enum reason77 reason) {
+    total77.total++;
+    total77.counts[reason]++;
+    unsigned slot = (unsigned)((vs * 0x9E3779B97F4A7C15ull ^ fs * 0xC2B2AE3D27D4EB4Full) >> 56);
+    for (unsigned i = 0; i < 8; ++i) {
+        pair77 *r = &pairs77[(slot + i) & 255];
+        if (r->total && (r->vs != vs || r->fs != fs)) continue;
+        r->vs = vs; r->fs = fs; r->total++; r->counts[reason]++;
+        return;
+    }
+    ++missed77;   // still included in total77
+}
+static void log77(const pair77 *r, unsigned rank) {
+    const unsigned *n = r->counts;
+    VLOG("FG-V77 pairs: rank=%u vs=%016llx fs=%016llx same=%u ok=%u count=%u meta=%u image=%u other=%u buffer=%u range=%u many=%u none=%u vs_only=%u fs_only=%u single_other=%u stage=%u delta=%u vertex=%u untracked=%u",
+         rank, (unsigned long long)r->vs, (unsigned long long)r->fs, r->total, n[I77_OK], n[I77_COUNT], n[I77_META],
+         n[I77_IMAGE], n[I77_OTHER], n[I77_BUFFER], n[I77_RANGE], n[I77_MANY], n[I77_NONE], n[I77_VS], n[I77_FS],
+         n[I77_SINGLE], n[I77_STAGE], n[I77_DELTA], n[I77_VERTEX], rank ? 0 : missed77);
+}
+void vka_inst_report77(void) {
+    log77(&total77, 0);
+    for (unsigned rank = 1; rank <= 3; ++rank) {
+        pair77 *top = pairs77;
+        for (unsigned i = 1; i < 256; ++i) if (pairs77[i].total > top->total) top = &pairs77[i];
+        if (!top->total) break;
+        log77(top, rank);
+        top->total = 0;
+    }
+    memset(pairs77, 0, sizeof pairs77);
+    memset(&total77, 0, sizeof total77);
+    missed77 = 0;
+}
+// One vertex and one pixel uniform write must move by the same amount.
+// An open run can also return to its base, but cannot change moved slots.
+static enum reason77 inst_cmp(const isnap *s, uint32_t *wv, uint32_t *wp, int64_t *delta, int fixed) {
+    if (g_w.n != s->nw) return I77_COUNT;
     int nd = 0; uint32_t m[2] = {0, 0};
     for (uint32_t i = 0; i < g_w.n; i++) {
         const VkWriteDescriptorSet *w = &g_w.w[i]; const ikw *k = &s->w[i];
-        if ((w->dstBinding | w->dstArrayElement << 16) != k->binding || w->descriptorType != k->type) return 0;
+        if ((w->dstBinding | w->dstArrayElement << 16) != k->binding || w->descriptorType != k->type) return I77_META;
         uint64_t a, b, c;
         if (w->pBufferInfo) { a = (uint64_t)w->pBufferInfo->buffer; b = w->pBufferInfo->offset; c = w->pBufferInfo->range; }
         else if (w->pImageInfo) { a = (uint64_t)w->pImageInfo->sampler; b = (uint64_t)w->pImageInfo->imageView; c = w->pImageInfo->imageLayout; }
         else { a = w->pTexelBufferView ? (uint64_t)*w->pTexelBufferView : 0; b = c = 0; }
         if (a == k->a && b == k->b && c == k->c) continue;
-        if (w->descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || a != k->a || c != k->c || nd == 2) return 0;
+        if (w->descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) return w->pImageInfo ? I77_IMAGE : I77_OTHER;
+        if (a != k->a) return I77_BUFFER;
+        if (c != k->c) return I77_RANGE;
+        if (nd == 2) return I77_MANY;
         m[nd++] = i;
     }
-    if (nd == 0 && fixed) { *delta = 0; return 2; }   // the run's base again
-    if (nd != 2) return 0;
+    if (nd == 0 && fixed) { *delta = 0; return I77_OK; }   // the run's base again
+    if (!nd) return I77_NONE;
+    if (nd == 1) {
+        uint32_t stage = g_w.w[m[0]].dstBinding / DMSH_VK_STAGE_BINDINGS;
+        return !stage ? I77_VS : stage == DMSH_VK_STAGE_FS ? I77_FS : I77_SINGLE;
+    }
     uint32_t v = m[0], f = m[1];
-    if (g_w.w[v].dstBinding >= DMSH_VK_STAGE_BINDINGS || g_w.w[f].dstBinding < DMSH_VK_STAGE_FS * DMSH_VK_STAGE_BINDINGS || g_w.w[f].dstBinding >= (DMSH_VK_STAGE_FS + 1) * DMSH_VK_STAGE_BINDINGS) return 0;
+    if (g_w.w[v].dstBinding >= DMSH_VK_STAGE_BINDINGS || g_w.w[f].dstBinding < DMSH_VK_STAGE_FS * DMSH_VK_STAGE_BINDINGS || g_w.w[f].dstBinding >= (DMSH_VK_STAGE_FS + 1) * DMSH_VK_STAGE_BINDINGS) return I77_STAGE;
     int64_t dv = (int64_t)g_w.bi[v].offset - (int64_t)s->w[v].b, dp = (int64_t)g_w.bi[f].offset - (int64_t)s->w[f].b;
-    if (dv != dp) return 0;
-    if (fixed && (v != *wv || f != *wp)) return 0;
-    *wv = v; *wp = f; *delta = dv; return 2;
+    if (dv != dp) return I77_DELTA;
+    if (fixed && (v != *wv || f != *wp)) return I77_FIXED;
+    *wv = v; *wp = f; *delta = dv; return I77_OK;
+}
+static enum reason77 inst_start77(const isnap *s, uint32_t *wv, uint32_t *wp, int64_t *delta) {
+    enum reason77 r = inst_cmp(s, wv, wp, delta, 0);
+    if (r == I77_OK && ((VI.zero && VI.zb == INST_BIND) || VI.nb >= 33 || VI.na >= 32)) return I77_VERTEX;
+    return r;
 }
 // The instanced variant of shader s with the block at binding moved (NULL = none: the rewrite refused it)
 static vka_shader *inst_variant_make(vka_shader *s, uint32_t binding);
@@ -3180,6 +3233,16 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
 // DM_VK_SKIP_FS=<fragment key>[,...] (live, up to 8): drops all draws of those pixel shaders, to measure their GPU cost; the picture is wrong
 typedef struct { uint64_t vs, fs, gs; double draws, verts, joined, ind, inst; } ss_ent;
 static ss_ent g_ss[4096]; static int g_ss_n, g_ss_last = -1; static uint64_t g_ss_t0, g_ss_tick;
+static int ss_enabled77;
+static void ss_begin77(void) {
+    int mode = VKA_ENV("DM_VK_SHADER_STATS", -1);
+    int enabled = mode == -1 ? vka_diag77_active : mode != 0;
+    if (!enabled && ss_enabled77) {
+        memset(g_ss, 0, sizeof g_ss);
+        g_ss_n = 0; g_ss_last = -1; g_ss_t0 = g_ss_tick = 0;
+    }
+    ss_enabled77 = enabled;
+}
 static uint64_t ss_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static int ss_cmp(const void *a, const void *b) { double x = ((const ss_ent *)a)->verts, y = ((const ss_ent *)b)->verts; return x < y ? 1 : x > y ? -1 : 0; }
 static void ss_dump(void) {
@@ -3603,7 +3666,7 @@ DRAW_STEP int draw_topology(draw_st *c) {
     }
     if (!mesh && sh[1] && skip_fs(sh[1]->key)) { g_skipped++; return 0; }
     if (bisect_drop(sh)) { g_skipped++; return 0; }
-    if (!mesh && VKA_ENV("DM_VK_SHADER_STATS", 0)) {
+    if (!mesh && ss_enabled77) {
         int slot = ss_slot(sh[0]->key, sh[1] ? sh[1]->key : 1, sh[2] ? sh[2]->key : 0); g_ss_last = slot;
         if (slot >= 0) { ss_ent *e = &g_ss[slot]; int32_t c = dw ? dw->count : di->count; int inst = dw ? dw->instances : di->instances; if (inst < 1) inst = 1;
                          e->draws++; e->inst += inst; if (ind) e->ind++; else e->verts += (double)(c > 0 ? c : 0) * inst; }
@@ -3947,7 +4010,7 @@ DRAW_STEP int draw_bind(draw_st *c) {
         if (!ok) { if (ijoin) inst_close(); g_skipped++; return 0; }
         if (ijoin) {
             i_wv = RUN.wv; i_wp = RUN.wp;
-            ijoin = !g_dry_pool && inst_cmp(&RUN.base, &i_wv, &i_wp, &i_d, 1) == 2 && i_d >= 0 && !(i_d & 15) && RUN.n < INST_CAP
+            ijoin = !g_dry_pool && inst_cmp(&RUN.base, &i_wv, &i_wp, &i_d, 1) == I77_OK && i_d >= 0 && !(i_d & 15) && RUN.n < INST_CAP
                     && (VkDeviceSize)i_d + g_w.bi[i_wv].range <= RUN.win_v && (VkDeviceSize)i_d + g_w.bi[i_wp].range <= RUN.win_p;
             if (!ijoin) {   // not the run's draw after all: drawn alone with its own pipeline
                 inst_close(); g_inst_falls++;
@@ -3956,7 +4019,11 @@ DRAW_STEP int draw_bind(draw_st *c) {
             }
         } else {   // a run from the last draw drawn alone: the same draw with the object block moved
             int same76 = !g_dry_pool && p == g_ia.p && DY.pipe == p && vka_enc_total() == g_ia.mark && inst_same_draw(&g_ia, i_ib, i_io, i_it, di, d);
-            istart = same76 && inst_cmp(&g_ia, &i_wv, &i_wp, &i_d, 0) == 2 && !(VI.zero && VI.zb == INST_BIND) && VI.nb < 33 && VI.na < 32;
+            if (same76) {
+                enum reason77 reason = inst_start77(&g_ia, &i_wv, &i_wp, &i_d);
+                istart = reason == I77_OK;
+                if (vka_diag77_active) record77(sh[0]->key, sh[1]->key, reason);
+            }
             if (g_inst_stats76) { g_i76.same += same76; g_i76.pair += istart; }
             vka_shader *vv = istart ? inst_variant(sh[0], g_w.w[i_wv].dstBinding) : NULL, *vp = vv ? inst_variant(sh[1], g_w.w[i_wp].dstBinding) : NULL;
             VkPipeline ip = VK_NULL_HANDLE; VkDeviceSize wv = 0, wp = 0;
@@ -4302,7 +4369,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (!(dw ? dw->ind : di->ind) && (dw ? dw->count : di->count) <= 0) return;   // bounded draw ranges
     if (di && (unsigned)di->itype > NVN_INDEX_TYPE_UNSIGNED_INT) SKIP("unknown index type %d: skipped", di->itype);
     if (RUN.open && RUN.fast && di && !dw && g_inst_on && inst_fast(d, rt, has_rt, sc, has_sc, di)) {   // DM_VK_INSTANCE: the run's next object, no walk
-        if (VKA_ENV("DM_VK_SHADER_STATS", 0) && g_ss_last >= 0) { ss_ent *e = &g_ss[g_ss_last]; e->draws++; e->joined++; e->inst++; e->verts += di->count > 0 ? di->count : 0; ss_tick(); }
+        if (ss_enabled77 && g_ss_last >= 0) { ss_ent *e = &g_ss[g_ss_last]; e->draws++; e->joined++; e->inst++; e->verts += di->count > 0 ? di->count : 0; ss_tick(); }
         return;
     }
     if (!d->inited) vka_dstate_reset(d);
