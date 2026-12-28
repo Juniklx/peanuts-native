@@ -95,6 +95,7 @@ static int g_prof_all, g_prof_every;   // DM_VK_PROF: every draw timed; the pace
 static int g_vin_skip = 1;             // DM_VK_VIN_SKIP (vin_build_kept)
 static int g_inst_stats76, g_vs78;
 static void vs78_begin(void);
+static void ground79_begin(void);
 static void ss_begin77(void);
 static int g_inst_on;   // DM_VK_INSTANCE (the instanced runs below)
 uint64_t vka_n_rp;   // render passes the draws opened (vka_exec.c replay statistics)
@@ -166,6 +167,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
     ss_begin77();
     vs78_begin();
+    ground79_begin();
     g_inst_stats76 = VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0) != 0;
     g_image_walk75 = VKA_ENV("DM_VK_IMAGE_WALK_V75", 0) != 0;
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
@@ -1960,6 +1962,34 @@ static struct {
 // Per walk, never store the temporary descriptor in the texture memo.
 static struct { VkImageView view; VkFormat fmt; int id; unsigned binding; } g_native59;
 static unsigned g_ground37_layout;
+static struct {
+    scene_reads reads;
+    uint64_t frame, pass;
+    VkCommandBuffer cb;
+    unsigned attempts;
+} ground37;
+static unsigned ground37_layout(uint64_t key) {
+    return key == 0x7636e1d2542c221aULL ? 1 : key == 0xeadbb36f187df11eULL ? 2 : 0;
+}
+// Replay worker only. Count complete submissions that used the terrain path.
+// A deferred split is not necessarily a saved copy: log actual copies separately.
+static int g_ground79, seen79;
+static struct {
+    unsigned submissions, draws, reused, attempts, complete, copies, repeated;
+    unsigned holds, deferred, capped, misses, max_extra;
+} terrain79;
+static void ground79_begin(void) {
+    int on = VKA_ENV("DM_VK_GROUND_BATCH_V79", 0) == 1;
+    if (g_ground79 && (terrain79.submissions >= 300 || !on)) {
+        if (terrain79.submissions) VLOG("FG-V79 terrain: submissions=%u draws=%u reused=%u attempts=%u complete=%u copies=%u repeated=%u holds=%u deferred=%u capped=%u cache_miss=%u max_extra=%u",
+            terrain79.submissions, terrain79.draws, terrain79.reused, terrain79.attempts,
+            terrain79.complete, terrain79.copies, terrain79.repeated, terrain79.holds,
+            terrain79.deferred, terrain79.capped, terrain79.misses, terrain79.max_extra);
+        memset(&terrain79, 0, sizeof terrain79);
+    }
+    g_ground79 = on;
+    seen79 = 0;
+}
 // Map bindings to the same three scene images for both terrain variants.
 static int scene_index(unsigned layout, unsigned b) {
     if (!layout) return b >= 259 && b <= 261 ? (int)b - 259 : -1;
@@ -2832,6 +2862,23 @@ static int ub_hazard(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], int 
 // A program's shaders by its serial (a program that gets new shaders gets a new serial, nvn_program.c), remembered for the draws after: the shader table's lock and lookup
 // were taken once per stage of every draw
 static struct { uint64_t serial; vka_progsh ps; } g_pm[64];
+// Only postpone the optional in-pass split. Never resolve a program early,
+// reuse a snapshot here, or suppress draw_pass_prepare's normal hazard checks.
+int vka_ground_hold79(const vka_dstate *d, uint64_t extra, unsigned limit) {
+    if (!g_ground79 || !R.on || !ground37.reads.mask || ground37.pass != vka_n_rp ||
+        ground37.cb != g_cb || ground37.frame != vka_frame() || d->rast_discard || !d->bst[1]) return 0;
+    uint64_t sr = d->bst[1]->serial;
+    unsigned at = (unsigned)((sr ^ (sr >> 6)) & 63);
+    if (!sr || g_pm[at].serial != sr) { ++terrain79.misses; return 0; }
+    const vka_progsh *ps = &g_pm[at].ps;
+    if ((ps->bad & (VKA_BAD_MISSING | 2u)) || !ps->sh[1] || !ground37_layout(ps->sh[1]->key)) return 0;
+    unsigned budget = limit / 2 < 96 ? limit / 2 : 96;
+    if (extra >= budget) { ++terrain79.capped; return 0; }
+    terrain79.holds += extra == 0;
+    ++terrain79.deferred;
+    if (extra >= terrain79.max_extra) terrain79.max_extra = (unsigned)extra + 1;
+    return 1;
+}
 int prog_ps(const prog_t *p, vka_progsh *ps) {   // the lookup alone, also for vka_state_op's BindProgram (vka_dstate.c, vka_bindprog.h)
     uint64_t sr = p->serial; typeof(g_pm[0]) *m = &g_pm[(sr ^ sr >> 6) & 63];
     if (sr && m->serial == sr) { *ps = m->ps; return 1; }
@@ -3824,17 +3871,7 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
     // FG-V36. Order prior writes, scratch reuse and subsequent reads.
     // FG-V37: one snapshot per uninterrupted group with the same inputs in a pass.
     // Never reuse across another draw family, frame, command buffer or pass.
-    static struct {
-        scene_reads reads;
-        uint64_t frame, pass;
-        VkCommandBuffer cb;
-        unsigned attempts;
-    } ground37;
-    g_ground37_layout = 0;
-    if (!mesh && sh[1] && !d->rast_discard) {
-        if (sh[1]->key == 0x7636e1d2542c221aULL) g_ground37_layout = 1;
-        if (sh[1]->key == 0xeadbb36f187df11eULL) g_ground37_layout = 2;
-    }
+    g_ground37_layout = !mesh && sh[1] && !d->rast_discard ? ground37_layout(sh[1]->key) : 0;
     if (!g_ground37_layout) ground37.reads.mask = 0;
     g_shrine36.mask = 0;
     if (g_ground37_layout) {
@@ -3859,6 +3896,11 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
             int reuse = R.on && ground37.reads.mask == want37 && ground37.pass == vka_n_rp &&
                 ground37.cb == g_cb && !memcmp(cur.id, ground37.reads.id, sizeof cur.id) &&
                 rt_same(rt, has_rt, &R.rt, R.has_rt);
+            if (g_ground79) {
+                if (!seen79) { ++terrain79.submissions; seen79 = 1; }
+                ++terrain79.draws;
+                terrain79.reused += reuse;
+            }
             if (reuse) {
                 g_shrine36 = ground37.reads;
             } else {
@@ -3872,6 +3914,12 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
                         if (cur.view[j]) copied |= 1u << j;
                     }
                     vka_barrier(g_cb);
+                    if (g_ground79) {
+                        ++terrain79.attempts;
+                        terrain79.complete += copied == want37;
+                        terrain79.copies += (unsigned)__builtin_popcount(copied);
+                        terrain79.repeated += ground37.attempts > 1;
+                    }
                     if (copied == want37) {
                         cur.mask = copied;
                         g_shrine36 = ground37.reads = cur;

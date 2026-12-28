@@ -764,10 +764,13 @@ static inline void chunk_check(void) {
     int limit = g_nx ? g_target76 : g_chunk_draws;
     if (limit > 0 && in >= (uint64_t)limit && vka_rp_split_ok(&S.rt, S.has_rt)) { vka_rp_end(); chunk(); return; }
     int cp = VKA_ENV("DM_VK_CHUNK_PASS", VKA_CHUNK_PASS_DEFAULT);   // the default above
-    if (cp == g_chunk_draws) cp = limit;
+    int equal_limits = cp == g_chunk_draws;
+    if (equal_limits) cp = limit;
     if (cp > 0 && in >= (uint64_t)cp && vka_rp_open_for(&S.rt, S.has_rt)) {
         uint32_t w = 0, h = 0; int dep = vka_rp_depth(&w, &h);
         if ((uint64_t)w * h >= (16ull << 20)) return;   // a 6400x6400 ink map costs ~400 MB to store and load on a tiler: never split it mid-pass for chunking
+        // Keep the first submit, explicit unequal thresholds and profiling splits intact.
+        if (g_nx && equal_limits && gs <= 0 && vka_ground_hold79(&S.d, in - (uint64_t)cp, (unsigned)cp)) return;
         if (VKA_ENV("DM_VK_PARTLOG", 0)) VLOG("part split inside a pass of %ux%u%s", w, h, dep ? " with depth" : "");
         vka_rp_end(); chunk();
     }
