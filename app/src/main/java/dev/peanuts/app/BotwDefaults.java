@@ -43,6 +43,8 @@ final class BotwDefaults {
         "DM_VK_CHUNK=125",
         "DM_VK_CHUNK_PASS=125",
         "DM_VK_CHUNK_BALANCE_V76=1",
+        // Temporary single-session benchmark. Restores V79 after both rounds.
+        "DM_VK_SWEEP_V80=1",
         // V79 terrain scheduling experiment. Keep the V37 input checks and copies.
         "DM_VK_GROUND_BATCH_V79=1",
         // Retain the V78 fast path. Game settings still control instanced draws.
