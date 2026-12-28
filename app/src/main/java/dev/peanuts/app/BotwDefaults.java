@@ -43,8 +43,8 @@ final class BotwDefaults {
         "DM_VK_CHUNK=125",
         "DM_VK_CHUNK_PASS=125",
         "DM_VK_CHUNK_BALANCE_V76=1",
-        // V81 compares terrain dependencies, preserving the V76 adaptive policy.
-        "DM_VK_GROUND_AB_V81=1",
+        // V82 measures write header reuse with the original terrain barriers.
+        "DM_VK_WRITE_AB_V82=1",
         // V79 terrain scheduling experiment. Keep the V37 input checks and copies.
         "DM_VK_GROUND_BATCH_V79=1",
         // Retain the V78 fast path. Game settings still control instanced draws.
