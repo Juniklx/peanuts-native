@@ -336,11 +336,45 @@ static const void *info_of(const VkWriteDescriptorSet *w, size_t *n) {
     if (is_texel(w->descriptorType)) { *n = w->descriptorCount * sizeof(VkBufferView); return w->pTexelBufferView; }
     *n = w->descriptorCount * sizeof(VkDescriptorBufferInfo); return w->pBufferInfo;
 }
+// Replay thread only. Keep the ring layout and the publication boundary unchanged.
+static int g_enc_single73;
+static void enc_single73(uint8_t *at, const VkWriteDescriptorSet *w, uint32_t n) {
+    VkWriteDescriptorSet *out = (void *)at;
+    at += A8(n * sizeof *w);
+    for (uint32_t k = 0; k < n; ++k) {
+        // The sizing pass validated the selected pointer and excluded pNext.
+        // Write each header once, with only the ring-owned pointer populated.
+        VkWriteDescriptorSet item = {
+            .sType = w[k].sType, .dstSet = w[k].dstSet, .dstBinding = w[k].dstBinding,
+            .dstArrayElement = w[k].dstArrayElement, .descriptorCount = 1,
+            .descriptorType = w[k].descriptorType
+        };
+        if (is_img(item.descriptorType))
+            item.pImageInfo = (void *)cpy(&at, w[k].pImageInfo, sizeof(VkDescriptorImageInfo));
+        else if (is_texel(item.descriptorType))
+            item.pTexelBufferView = (void *)cpy(&at, w[k].pTexelBufferView, sizeof(VkBufferView));
+        else
+            item.pBufferInfo = (void *)cpy(&at, w[k].pBufferInfo, sizeof(VkDescriptorBufferInfo));
+        out[k] = item;
+    }
+}
 static void VKAPI_CALL e_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet *w) {
     DIRECT(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w);
     size_t extra = A8(n * sizeof *w);
-    for (uint32_t k = 0; k < n; k++) { size_t sz; if (w[k].pNext || !info_of(&w[k], &sz)) FALLBACK(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w); extra += A8(sz); }
+    int single = g_enc_single73;
+    for (uint32_t k = 0; k < n; k++) {
+        size_t sz;
+        if (w[k].pNext || !info_of(&w[k], &sz)) FALLBACK(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w);
+        extra += A8(sz);
+        single &= w[k].descriptorCount == 1;
+    }
     BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, extra); r->bp = bp; r->l = l; r->set = set; r->n = n;
+    if (single) {
+        r->w = (void *)at;
+        enc_single73(at, w, n);
+        END();
+        return;
+    }
     VkWriteDescriptorSet *ww = (VkWriteDescriptorSet *)cpy(&at, w, n * sizeof *w); r->w = ww;
     for (uint32_t k = 0; k < n; k++) {
         size_t sz; const void *src = info_of(&w[k], &sz); void *p = cpy(&at, src, sz);
@@ -517,6 +551,7 @@ void vka_enc_start(VkCommandBuffer cb) {
     vka_enc_sync();
     extern int vka_gp_active;
     if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up()) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
+    g_enc_single73 = VKA_ENV("DM_VK_ENC_SINGLE_V73", 0) != 0;
     { int bt = VKA_ENV("DM_VK_ENC_BATCH", 4096); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission
     { int us = VKA_ENV("DM_VK_ENC_SPIN", 200); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
     { int tb = VKA_ENV("DM_VK_ENC_TAIL", 16384); atomic_store_explicit(&g_tail_every, tb <= 0 ? 0 : tb > (1 << 20) ? (1u << 20) : (uint32_t)tb, memory_order_relaxed); }   // live: from this submission
