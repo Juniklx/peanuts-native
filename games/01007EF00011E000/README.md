@@ -3,6 +3,10 @@
 
 Update 1.9.0 (v1114112) over the base game, SDK 20.5.22. Nintendo EPD's engine (sead / agl / gsys / ksys, NintendoWare G3d / Ui2d / Vfx / Atk, Havok) on NVN. Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`; `subsdk0` and `sdk` are the builds Tears of the Kingdom 1.4.3 runs ([0100F2C0115B6000](../0100F2C0115B6000/README.md)). Plays on the iPhone; 60 fps (30 on the Switch) through the host's frame step. The README lists its IPA at about 16 GB.
 
+## Android 1.9.0 instanced draws (V78 experiment)
+
+On SM-S721B with RADV Xclipse, docked 1.25x, frame generation off and instanced draws enabled, the V77 diagnostic window (game frames 2230 through 2829) counted 614,851 potential run starts with matching geometry. In 550,704 of these, only a vertex uniform offset moved. The paired rule accepted 19,067 starts at the descriptor and vertex input checks. These counts do not measure how many later draws can join. The V78 profile tries vertex-only runs with an unchanged fragment stage when the player has enabled instanced draws. Check the separate `FG-V78 VS` join counters, image stability and normal `pace` windows. Performance on the device is unverified. Set `DM_VK_INSTANCE_VS_V78=0` to retain only the paired rule.
+
 <!-- Android 1.6.0 bring-up -->
 ## Android update 1.6.0
 

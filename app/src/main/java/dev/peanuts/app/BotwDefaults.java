@@ -43,8 +43,8 @@ final class BotwDefaults {
         "DM_VK_CHUNK=125",
         "DM_VK_CHUNK_PASS=125",
         "DM_VK_CHUNK_BALANCE_V76=1",
-        // Temporary V77 measurement window after normal gameplay.
-        "DM_VK_DIAG_V77=1",
+        // V78 experiment. Game settings still control instanced draws.
+        "DM_VK_INSTANCE_VS_V78=1",
         "DM_VK_PRUNE_MS=3",
         "DM_VK_GIVEBACK_SMALL=1",
         "DM_LSFG_PAIR_BARRIERS=1",
