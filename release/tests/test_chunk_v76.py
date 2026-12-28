@@ -8,6 +8,9 @@ src = (vk / 'vka_exec.c').read_text()
 start = src.index("static inline void chunk_check(void)")
 code = r'''
 #include "vka_chunk76.h"
+#include "vka_sweep80.h"
+static int profile_test, g_pass80;
+int vka_sweep_profile80(void) { return profile_test; }
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
@@ -77,6 +80,25 @@ int main(void) {
         if (n<=5700) assert(tail<=(unsigned)g_target76);
         if (n<=4125) assert(g_target76==base);
     }
+    sweep80 s={0};
+    for(int i=0;i<5;i++) advance80(&s,1);
+    assert(profile80(s)==1 && !advance80(&s,0));
+    for(int i=0;i<5;i++) advance80(&s,1);
+    int limits[]={125,125,150,175,200,125};
+    for(int b=0;b<12;b++) {
+        int p=b<6?b+1:12-b;
+        profile_test=profile80(s);
+        assert(profile_test==p);
+        enabled=1; S.prior_draws76=4620; begin();
+        assert(g_chunk_draws==limits[p-1] && g_pass80==(p==6?200:g_chunk_draws));
+        assert(g_target76==(p==1?150:g_chunk_draws));
+        g_stat_draws=g_chunk_d0+g_pass80-1; chunk_check(); assert(!g_nx);
+        ++g_stat_draws; chunk_check(); assert(g_nx==1);
+        pass=175; begin(); assert(!g_pass80 && g_chunk_draws==125); pass=125;
+        for(int j=0;j<6;j++) advance80(&s,1);
+    }
+    assert(s.block==12 && !advance80(&s,1));
+    puts("FG-V80: sweep, interruptions, overrides and restoration passed");
     puts("FG-V76: split limits, first part, pass guards, overrides and tail bounds passed");
 }
 '''

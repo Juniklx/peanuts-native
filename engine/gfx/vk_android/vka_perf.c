@@ -8,6 +8,11 @@
 // the frame's GPU work against the target instead of only its busy percentage (on the SM8850 phone the same replayed frame took 35 ms of GPU time right after a busy
 // stretch and 94-98 ms after 2.6 s of idle GPU: its clock follows load). DM_VK_ADPF_GPU=0 (live) reports CPU time only
 #include "vka.h"
+#include "vka_sweep80.h"
+#include <stdatomic.h>
+
+static _Atomic int published80;
+int vka_sweep_profile80(void) { return atomic_load(&published80); }
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <sys/resource.h>
@@ -267,7 +272,16 @@ static void pace_cost(uint64_t f, double nf, uint64_t draws, double rec_ms) {
 }
 static void pace_tick(double period_s) {
     static vkpace P; static uint64_t sampled;
-    int ms = VKA_ENV("DM_VK_PACE_LOG", 5000); if (ms <= 0) return;
+    static sweep80 sweep;
+    int ms = VKA_ENV("DM_VK_PACE_LOG", 5000);
+    int test = ms == 1000 && VKA_ENV("DM_VK_SWEEP_V80", 0) == 1 &&
+        !VKA_ENV("DM_LSFG", 0) && VKA_ENV("DM_VK_CHUNK", 150) == 125 &&
+        VKA_ENV("DM_VK_CHUNK_PASS", 150) == 125 && VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0);
+    if (!test && sweep.warm) {
+        advance80(&sweep, 0);
+        atomic_store(&published80, 0);
+    }
+    if (ms <= 0) return;
     uint64_t now = now_ns(), f = vka_frame(), draws = 0, rec = 0, cpu = vka_worker_sub_cpu(); gpb_stats(NULL, &draws); vka_worker_waits(NULL, &rec);
     if (!P.t0) { vkpace_reset(&P, now, f, draws, rec, cpu); sampled = f > 10 ? f - 10 : 0; return; }   // (sampled <= f - 10 from here on: the catch-up below cannot wrap)
     vkpace_frame(&P, period_s);
@@ -287,6 +301,17 @@ static void pace_tick(double period_s) {
          "GPU clock floor %s; ADPF %s; window %d fps, panel %.2f Hz; thermal %d, headroom %.2f; CPU MHz %s; GPU MHz %s",
          (unsigned long long)f, s, itv, nf / s, vkpace_pct(P.gpu_us, P.ng, 50), vkpace_pct(P.gpu_us, P.ng, 90), vkpace_pct(P.span_us, P.ns, 50), vkpace_pct(P.span_us, P.ns, 90),
          nf ? (rec - P.rec0) / 1e6 / nf : 0.0, nf ? (cpu - P.cpu0) / 1e6 / nf : 0.0, nf ? (draws - P.draws0) / nf : 0.0, flb, adpf, wfps, hz, th, (double)head, cpus, gpus);
+    if (test && sweep.block < 12) {
+        int valid = nf >= 15 && s <= 1.5 && draws >= P.draws0 && (draws - P.draws0) / nf >= 3500;
+        int p = profile80(sweep);
+        // GPU samples trail by ten frames. Skip two windows after each switch.
+        if (p) VLOG("FG-V80 sweep: frame=%llu block=%d profile=%c chunk=%d pass=%d adaptive=%d sample=%d fps=%.3f thermal=%d",
+                    (unsigned long long)f, sweep.block + 1, 'A'+p-1, base80(p), pass80(p), p == 1,
+                    valid && sweep.tick >= 2 ? sweep.tick - 1 : 0, nf / s, th);
+        if (!valid && p) VLOG("FG-V80 interrupted: discard partial block %d", sweep.block + 1);
+        atomic_store(&published80, advance80(&sweep, valid));
+        if (sweep.block == 12) VLOG("FG-V80 complete: restored V79");
+    }
     pace_cost(f, nf, draws - P.draws0, nf ? (rec - P.rec0) / 1e6 / nf : 0.0);
     vkpace_reset(&P, now, f, draws, rec, cpu);
 }

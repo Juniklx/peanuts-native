@@ -5,6 +5,8 @@
 // until the shader side lands. Every transfer op is followed by a full memory barrier: correct, not fast
 #include "vka.h"
 #include "vka_chunk76.h"
+#include "vka_sweep80.h"
+static int g_pass80;
 #include "../nvn/nvn_gpu.h"
 #include "../nvn/nvn_progsnap.h"   // BindProgram records' program copies
 #include "../nvn/nvn_timestamp.h"
@@ -670,7 +672,13 @@ void vka_rp_sub_begin(uint64_t reserved) {   // known before texture prepare, no
     // little worse than 150 (2026-11-21)
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 150);   // live: from the next submission
     g_balance76 = VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0) != 0;
-    g_target76 = g_balance76 && !cont
+    int profile = vka_sweep_profile80();
+    g_pass80 = 0;
+    if (profile && g_balance76 && g_chunk_draws == 125 && VKA_ENV("DM_VK_CHUNK_PASS", 150) == 125) {
+        g_chunk_draws = base80(profile);
+        g_pass80 = pass80(profile);
+    }
+    g_target76 = g_balance76 && !cont && (!g_pass80 || profile == 1)
         ? vka_chunk_target76(g_chunk_draws, VKA_ENV("DM_VK_CHUNK_PASS", VKA_CHUNK_PASS_DEFAULT),
                              NCHUNK, S.prior_draws76)
         : g_chunk_draws;
@@ -763,7 +771,7 @@ static inline void chunk_check(void) {
     uint64_t in = g_stat_draws - g_chunk_d0;
     int limit = g_nx ? g_target76 : g_chunk_draws;
     if (limit > 0 && in >= (uint64_t)limit && vka_rp_split_ok(&S.rt, S.has_rt)) { vka_rp_end(); chunk(); return; }
-    int cp = VKA_ENV("DM_VK_CHUNK_PASS", VKA_CHUNK_PASS_DEFAULT);   // the default above
+    int cp = g_pass80 ? g_pass80 : VKA_ENV("DM_VK_CHUNK_PASS", VKA_CHUNK_PASS_DEFAULT);   // the default above
     int equal_limits = cp == g_chunk_draws;
     if (equal_limits) cp = limit;
     if (cp > 0 && in >= (uint64_t)cp && vka_rp_open_for(&S.rt, S.has_rt)) {

@@ -29,6 +29,7 @@ enum { VKA_BAD_MISSING=256, VKA_R_TEX=1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPL
 static struct { vka_res r[2][3]; int n[2]; } g_wk;
 static struct { int on,rt,has_rt; } R;
 static struct { vka_dstate d; int rt,has_rt; } S;
+static int g_pass80;
 static int g_cb, g_nx, g_chunk_draws=125, g_target76=150, pass=125, mode, prof, mask=7, fail;
 static unsigned copies, barriers, width=2000;
 static uint64_t frame, vka_n_rp, g_stat_draws, g_chunk_d0;
