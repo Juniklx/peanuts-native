@@ -1284,6 +1284,9 @@ VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkForma
     else if (e.t.set_swz) map = (VkComponentMapping){swz1(e.t.swz & 7), swz1(e.t.swz >> 3 & 7),
         swz1(e.t.swz >> 6 & 7), swz1(e.t.swz >> 9 & 7)};
     const uint32_t w = native59 ? 1280 : im->w, h = native59 ? 720 : im->h;
+    if (slot >= 3 && slot <= 5 && vka_gp_active && VKA_ENV("DM_VK_GROUND_AB_V81", 0) == 1)
+        VLOG("FG-V81 copy: slot=%u size=%ux%u fmt=%u bytes=%llu", slot, w, h, (unsigned)fmt,
+             (unsigned long long)w * h * 4);
     shrine36_slot *s = &g_shrine36_slots[slot];
     if (!s->res || s->w != w || s->h != h || s->fmt != fmt || memcmp(&map, &s->map, sizeof map)) {
         csa_res *n = calloc(1, sizeof *n);

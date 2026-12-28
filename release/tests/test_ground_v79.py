@@ -15,6 +15,13 @@ def section(src, begin, end):
 
 code = r'''
 #include <assert.h>
+#include "vka_ground81.h"
+static int phase81, allow81, calls81, count81[2];
+int vka_ground81_phase(void) { return phase81; }
+void vka_ground81_count(int scoped) { ++count81[scoped]; }
+static int vka_bar_scoped(void) { return allow81; }
+enum { VK_PIPELINE_STAGE_TRANSFER_BIT=1, VK_ACCESS_TRANSFER_WRITE_BIT=2,
+       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT=4, VK_ACCESS_MEMORY_READ_BIT=8, VK_ACCESS_MEMORY_WRITE_BIT=16 };
 #include <stdint.h>
 #include <stdio.h>
 #include <stdatomic.h>
@@ -52,6 +59,10 @@ static int vka_rp_depth(uint32_t *w,uint32_t *h) { *w=width; *h=width; return 1;
 static void vka_rp_end(void) { R.on=0; }
 static void chunk(void) { ++g_nx; ++g_cb; g_chunk_d0=g_stat_draws; }
 static void vka_barrier(int cb) { assert(cb==g_cb && !R.on); ++barriers; }
+static void vka_barrier_stages(int cb,int src,int sa,int dst,int da) {
+    assert(cb==g_cb && !R.on && src==1 && sa==2 && dst==4 && da==24);
+    ++calls81;
+}
 static int vka_shrine36_copy(int id,unsigned slot,int cb,int *fmt) {
     assert(id>0 && slot>=3 && slot<=5 && cb==g_cb && !R.on);
     *fmt=1; ++copies; return !fail;
@@ -120,6 +131,24 @@ int main(void) {
     terrain(1,10); assert(g_nx==2 && copies==6);
     for (int i=0;i<305;++i) { reset(1,120); terrain(1,10); assert(copies==3); }
     reset(0,0); assert(!terrain79.submissions && !terrain79.deferred);
+    ground81_state t={0};
+    for(int i=0;i<5;i++) ground81_step(&t,1);
+    assert(ground81_phase(t)==1 && !ground81_step(&t,0));
+    for(int i=0;i<5;i++) ground81_step(&t,1);
+    for(int i=0;i<64;i++) {
+        phase81=ground81_phase(t); allow81=1;
+        assert(phase81=="12212112"[i/8]-'0');
+        reset(1,0); terrain(1,10); terrain(2,10);
+        assert(copies==3 && barriers==(phase81==2 ? 1 : 2));
+        ground81_step(&t,1);
+    }
+    assert(!ground81_step(&t,1) && calls81==32 && count81[0]==32 && count81[1]==32);
+    phase81=2;
+    for(int i=0;i<3;i++) {
+        fail=i==0; mask=i==1?3:7; allow81=i!=2;
+        reset(1,0); terrain(1,10); assert(barriers==2 && calls81==32);
+    }
+    puts("V81 terrain: schedule, reuse, barriers and fallback passed");
     puts("V79 terrain: split, copy, hazard, cap, fallback and counter checks passed");
 }
 '''
@@ -127,5 +156,5 @@ with tempfile.TemporaryDirectory() as tmp:
     binary = Path(tmp) / "ground79"
     for flags in (["-O2"], ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"]):
         subprocess.run(["cc", "-std=c11", *flags, "-Wall", "-Wextra", "-Werror",
-                        "-x", "c", "-", "-o", binary], input=code, text=True, check=True)
+                        "-I", vk, "-x", "c", "-", "-o", binary], input=code, text=True, check=True)
         subprocess.run([binary], check=True)

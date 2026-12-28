@@ -12,6 +12,7 @@
 // report takes the cheapest step of each pass shape as that overhead (the floor) and gives each draw key its time above it ("gpu prof split:" lines, by vertex / pixel
 // key pair and by pixel key). The profiled frame then costs far more than the others (thousands of passes); its relative split is what counts
 #include "vka.h"
+#include "vka_ground81.h"
 #include "vka_crash64.h"
 #include <stdlib.h>
 #include <string.h>
@@ -217,6 +218,10 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
                  VKA_ENV("DM_VK_CRASH_GPU_V64", 0) == 1;
         if (auto64) every = CRASH64_INTERVAL;
         else every = diag77_interval(every);
+        if (every == -1 && frame != g_frame && vka_ground81_phase() && vka_ground81_probe()) {
+            every = 1;
+            VLOG("FG-V81 probe: frame=%llu mode=%d", (unsigned long long)frame, vka_ground81_phase());
+        }
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
         g_state = 1; g_frame = g_last_frame = frame; g_n = 0; vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
         if (auto64) ++samples64;

@@ -9,6 +9,7 @@
 // what they share with this file is declared in vka_draw_int.h. draw_body runs its steps (draw_shaders ... draw_emit), each inlined but the cold draw_log
 #include "vka_draw_int.h"
 #include "vka_ui40.h"
+#include "vka_ground81.h"
 #include "vka_draw_range.h"   // bounded draw ranges
 #include "vka_ub_defer.h"     // coalesced inline uniform buffer updates
 static void fbl_pass_begin(void);   // feedback loops (below, beside DY)
@@ -3913,7 +3914,16 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
                         cur.view[j] = vka_shrine36_copy(cur.id[j], 3+j, g_cb, &cur.fmt[j]);
                         if (cur.view[j]) copied |= 1u << j;
                     }
-                    vka_barrier(g_cb);
+                    // The full pre-copy dependency orders scratch reuse and prior writes.
+                    // Keep all later readers and writers ordered after transfer reads
+                    // (source attachments) and writes (private sampled images).
+                    int phase = vka_ground81_phase();
+                    int scoped = phase == 2 && copied == 7 && vka_bar_scoped();
+                    if (scoped)
+                        vka_barrier_stages(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+                    else vka_barrier(g_cb);
+                    if (phase || VKA_ENV("DM_VK_GROUND_AB_V81", 0) == 1) vka_ground81_count(scoped);
                     if (g_ground79) {
                         ++terrain79.attempts;
                         terrain79.complete += copied == want37;

@@ -11,6 +11,13 @@
 #include "vka_sweep80.h"
 #include <stdatomic.h>
 
+#include "vka_ground81.h"
+static _Atomic int phase81, probe81;
+static _Atomic unsigned copies81[2];
+int vka_ground81_phase(void) { return atomic_load(&phase81); }
+int vka_ground81_probe(void) { return atomic_exchange(&probe81, 0); }
+void vka_ground81_count(int scoped) { atomic_fetch_add(&copies81[scoped], 1); }
+
 static _Atomic int published80;
 int vka_sweep_profile80(void) { return atomic_load(&published80); }
 #include <dlfcn.h>
@@ -281,6 +288,15 @@ static void pace_tick(double period_s) {
         advance80(&sweep, 0);
         atomic_store(&published80, 0);
     }
+    static ground81_state trial;
+    int run81 = trial.block < 8 && ms == 1000 && VKA_ENV("DM_VK_GROUND_AB_V81", 0) == 1 &&
+        !VKA_ENV("DM_LSFG", 0) && !VKA_ENV("DM_VK_SWEEP_V80", 0) &&
+        VKA_ENV("DM_VK_BOTW_GROUND_V37", 0) == 7 && vka_bar_scoped();
+    if (!run81 && trial.warm && trial.block < 8) {
+        ground81_step(&trial, 0);
+        atomic_store(&phase81, 0);
+        atomic_store(&probe81, 0);
+    }
     if (ms <= 0) return;
     uint64_t now = now_ns(), f = vka_frame(), draws = 0, rec = 0, cpu = vka_worker_sub_cpu(); gpb_stats(NULL, &draws); vka_worker_waits(NULL, &rec);
     if (!P.t0) { vkpace_reset(&P, now, f, draws, rec, cpu); sampled = f > 10 ? f - 10 : 0; return; }   // (sampled <= f - 10 from here on: the catch-up below cannot wrap)
@@ -311,6 +327,21 @@ static void pace_tick(double period_s) {
         if (!valid && p) VLOG("FG-V80 interrupted: discard partial block %d", sweep.block + 1);
         atomic_store(&published80, advance80(&sweep, valid));
         if (sweep.block == 12) VLOG("FG-V80 complete: restored V79");
+    }
+    if (run81) {
+        int p = ground81_phase(trial);
+        unsigned full = atomic_exchange(&copies81[0], 0), scoped = atomic_exchange(&copies81[1], 0);
+        int valid = nf >= 15 && s <= 1.5 && draws >= P.draws0 && (draws - P.draws0) / nf >= 3500;
+        if (!p && !full) valid = 0;   // wait for actual terrain, even in a draw-heavy menu
+        // Discard two windows for queue turnover, delayed GPU stats and one timed frame.
+        if (p && trial.tick >= 2 && (p == 2 ? (!scoped || full) : (!full || scoped))) valid = 0;
+        if (p) VLOG("FG-V81 ground: frame=%llu block=%d mode=%c sample=%d full=%u scoped=%u fps=%.3f thermal=%d valid=%d",
+            (unsigned long long)f, trial.block + 1, p == 2 ? 'B' : 'A',
+            valid && trial.tick >= 2 ? trial.tick - 1 : 0, full, scoped, nf / s, th, valid);
+        int next = ground81_step(&trial, valid);
+        atomic_store(&phase81, next);
+        atomic_store(&probe81, next && !trial.tick);
+        if (trial.block == 8) VLOG("FG-V81 complete: restored V79");
     }
     pace_cost(f, nf, draws - P.draws0, nf ? (rec - P.rec0) / 1e6 / nf : 0.0);
     vkpace_reset(&P, now, f, draws, rec, cpu);
