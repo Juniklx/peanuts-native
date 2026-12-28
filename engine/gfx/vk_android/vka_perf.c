@@ -17,6 +17,24 @@
 #include "vka_retry84.h"
 #include <pthread.h>
 #include <string.h>
+#include "vka_feedback85.h"
+static _Atomic int phase85;
+static pthread_mutex_t lock85 = PTHREAD_MUTEX_INITIALIZER;
+static feedback85_counts totals85[4];
+int vka_feedback85_publish(int previous, const feedback85_counts *c) {
+    if (previous && (c->views || c->combined || c->hazards)) {
+        pthread_mutex_lock(&lock85);
+        feedback85_counts *t = &totals85[previous-1];
+        t->views += c->views;
+        t->combined += c->combined;
+        t->hazards += c->hazards;
+        t->skipped += c->skipped;
+        t->attached += c->attached;
+        pthread_mutex_unlock(&lock85);
+    }
+    return atomic_load(&phase85);
+}
+
 // Exchange whole submission counts once per window, never lock per draw.
 static _Atomic int phase84;
 static pthread_mutex_t lock84 = PTHREAD_MUTEX_INITIALIZER;
@@ -336,6 +354,15 @@ static void pace_tick(double period_s) {
         atomic_store(&published80, 0);
     }
     // Reuse V81's balanced schedule with independent state and no GPU probes.
+    static ground81_state fb85;
+    int run85 = fb85.block < 4 && ms == 1000 && VKA_ENV("DM_VK_FEEDBACK_AB_V85", 0) == 1 &&
+        !VKA_ENV("DM_LSFG", 0) && VKA_ENV("DM_VK_TEX_MEMO", 1) && !VKA_ENV("DM_VK_RETRY_AB_V84", 0) &&
+        !VKA_ENV("DM_VK_SWEEP_V80", 0) && !VKA_ENV("DM_VK_GROUND_AB_V81", 0) &&
+        !VKA_ENV("DM_VK_WRITE_AB_V82", 0) && !VKA_ENV("DM_VK_UBO_AB_V83", 0);
+    if (!run85 && fb85.warm && fb85.block < 4) {
+        retry84_step(&fb85, 0);
+        atomic_store(&phase85, 0);
+    }
     static ground81_state inst84;
     int run84 = inst84.block < 4 && ms == 1000 && VKA_ENV("DM_VK_RETRY_AB_V84", 0) == 1 &&
         !VKA_ENV("DM_LSFG", 0) && VKA_ENV("DM_VK_INSTANCE", 0) && VKA_ENV("DM_VK_INSTANCE_VS_V78", 0) == 1 &&
@@ -400,6 +427,23 @@ static void pace_tick(double period_s) {
         if (!valid && p) VLOG("FG-V80 interrupted: discard partial block %d", sweep.block + 1);
         atomic_store(&published80, advance80(&sweep, valid));
         if (sweep.block == 12) VLOG("FG-V80 complete: restored V79");
+    }
+    if (run85) {
+        int block = atomic_load(&phase85);
+        int valid = nf >= 15 && s <= 1.5 && draws >= P.draws0 && (draws - P.draws0) / nf >= 3500;
+        pthread_mutex_lock(&lock85);
+        feedback85_counts t = totals85[fb85.block];
+        unsigned mixed = 0;
+        for (int i = 0; i < 4; ++i) if (i != fb85.block)
+            mixed |= totals85[i].views | totals85[i].combined | totals85[i].hazards;
+        memset(totals85, 0, sizeof totals85);
+        pthread_mutex_unlock(&lock85);
+        if (block && fb85.tick >= 2 && (mixed || !(t.views || t.combined || t.hazards))) valid = 0;
+        if (block) VLOG("FG-V85 feedback: frame=%llu block=%d mode=%c sample=%d views=%u combined=%u hazards=%u skipped=%u attached=%u fps=%.3f thermal=%d valid=%d",
+            (unsigned long long)f, block, retry84_enabled(block) ? 'B' : 'A',
+            valid && fb85.tick >= 2 ? fb85.tick - 1 : 0, t.views, t.combined, t.hazards, t.skipped, t.attached, nf/s, th, valid);
+        atomic_store(&phase85, retry84_step(&fb85, valid));
+        if (fb85.block == 4) VLOG("FG-V85 complete: restored exact scans");
     }
     if (run84) {
         int block = atomic_load(&phase84);

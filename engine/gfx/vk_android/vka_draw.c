@@ -13,6 +13,7 @@
 #include "vka_write82.h"
 #include "vka_ubo83.h"
 #include "vka_retry84.h"
+#include "vka_feedback85.h"
 static ubo83_span slots83[2][64];
 static const _Atomic uint64_t *epoch83;
 static int mode83;
@@ -177,6 +178,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
     ss_begin77();
     vs78_begin();
+    vka_feedback85_begin();
     ground79_begin();
     mode82 = vka_write82_begin(mode82, total82, hits82);
     total82 = hits82 = 0;
