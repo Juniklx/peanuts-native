@@ -3,9 +3,13 @@
 
 Update 1.9.0 (v1114112) over the base game, SDK 20.5.22. Nintendo EPD's engine (sead / agl / gsys / ksys, NintendoWare G3d / Ui2d / Vfx / Atk, Havok) on NVN. Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`; `subsdk0` and `sdk` are the builds Tears of the Kingdom 1.4.3 runs ([0100F2C0115B6000](../0100F2C0115B6000/README.md)). Plays on the iPhone; 60 fps (30 on the Switch) through the host's frame step. The README lists its IPA at about 16 GB.
 
-## Android 1.9.0 instanced draws (V78 experiment)
+## Android 1.9.0 instanced draws and terrain scheduling
 
-On SM-S721B with RADV Xclipse, docked 1.25x, frame generation off and instanced draws enabled, the V77 diagnostic window (game frames 2230 through 2829) counted 614,851 potential run starts with matching geometry. In 550,704 of these, only a vertex uniform offset moved. The paired rule accepted 19,067 starts at the descriptor and vertex input checks. These counts do not measure how many later draws can join. The V78 profile tries vertex-only runs with an unchanged fragment stage when the player has enabled instanced draws. Check the separate `FG-V78 VS` join counters, image stability and normal `pace` windows. Performance on the device is unverified. Set `DM_VK_INSTANCE_VS_V78=0` to retain only the paired rule.
+On SM-S721B with RADV Xclipse, docked 1.25x, frame generation off and instanced draws enabled, the V77 diagnostic window (game frames 2230 through 2829) counted 614,851 potential run starts with matching geometry. In 550,704 of these, only a vertex uniform offset moved. The paired rule accepted 19,067 starts at the descriptor and vertex input checks. These counts do not measure how many later draws can join. The V78 profile tries vertex-only runs with an unchanged fragment stage when the player has enabled instanced draws. Check the separate `FG-V78 VS` join counters, image stability and normal `pace` windows. Set `DM_VK_INSTANCE_VS_V78=0` to retain only the paired rule.
+
+In the first 29 one-second windows with at least 4,500 guest draws per frame, V77 averaged 39.81 fps before profiling and V78 averaged 41.22 fps. Encoder draw calls fell from 4,607 to 4,107 per frame. These are separate device runs. The gain was less apparent at elevated thermal status. Keep the V78 path enabled in the profile and leave the player's instancing setting intact.
+
+V79 experiment: in the V77 profile, two groups of V37 terrain copies appeared in each of five sampled frames. The intervals ending just after the copies totaled 2.535 ms per sampled frame on average, including synchronization. A mid-pass split could have forced the second snapshot. Try holding the split briefly while the same terrain pass continues. Compare `FG-V79 terrain` copies, repeated attempts and holds per terrain submission with the normal pace windows. Check for missing terrain, changes in shading and seams during camera motion. Set `DM_VK_GROUND_BATCH_V79=0` for V78 scheduling. No device results for V79 yet.
 
 <!-- Android 1.6.0 bring-up -->
 ## Android update 1.6.0
