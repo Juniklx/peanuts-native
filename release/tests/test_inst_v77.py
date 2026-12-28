@@ -71,7 +71,7 @@ static void setup(void) {
 static enum reason77 check(void) {
     uint32_t a = 0, b = 2;
     int64_t d = 0;
-    return inst_start77(&s, &a, &b, &d);
+    return inst_start77(&s, &a, &b, &d, 0);
 }
 int main(void) {
     setup(); assert(check() == I77_NONE);
@@ -109,7 +109,7 @@ int main(void) {
             int64_t d = 1, e = 1;
             int ok = reference(&s,&a,&b,&d,fixed) == 2;
             if (!fixed) ok = ok && !(VI.zero && VI.zb == INST_BIND) && VI.nb < 33 && VI.na < 32;
-            enum reason77 r = fixed ? inst_cmp(&s,&x,&y,&e,1) : inst_start77(&s,&x,&y,&e);
+            enum reason77 r = fixed ? inst_cmp(&s,&x,&y,&e,1,0) : inst_start77(&s,&x,&y,&e,0);
             assert(ok == (r == I77_OK) && a == x && b == y && d == e);
         }
     }

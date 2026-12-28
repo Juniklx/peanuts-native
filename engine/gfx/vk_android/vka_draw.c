@@ -93,7 +93,8 @@ static int draw_delta_default(void) {
 }
 static int g_prof_all, g_prof_every;   // DM_VK_PROF: every draw timed; the pace line's sample (DM_VK_PACE_PROF): one draw in g_prof_every
 static int g_vin_skip = 1;             // DM_VK_VIN_SKIP (vin_build_kept)
-static int g_inst_stats76;
+static int g_inst_stats76, g_vs78;
+static void vs78_begin(void);
 static void ss_begin77(void);
 static int g_inst_on;   // DM_VK_INSTANCE (the instanced runs below)
 uint64_t vka_n_rp;   // render passes the draws opened (vka_exec.c replay statistics)
@@ -164,6 +165,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_img_trace24 = VKA_ENV("DM_VK_FG_IMG_TRACE", 0) != 0;
     g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
     ss_begin77();
+    vs78_begin();
     g_inst_stats76 = VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0) != 0;
     g_image_walk75 = VKA_ENV("DM_VK_IMAGE_WALK_V75", 0) != 0;
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
@@ -2991,7 +2993,7 @@ void vka_dyn_invalidate(void) { DY.valid = 0; VB.valid = 0; VBC.valid = 0; IB.va
 // from a uint vertex input at location 30, passed to the pixel shader as a flat input), the block is bound as a window from the run's first offset, and each further draw
 // only writes its d into the run's table (an instance-rate vertex buffer) and raises the instance count of the run's indirect draw, in host-visible memory before the
 // submission. A draw joins only when nothing was recorded since the run's last one (the encoder's call count): anything else closes the run and the draw is drawn alone.
-// Variants are rewritten from the library's SPIR-V when a run first asks for them; a pair without both is never instanced. DM_VK_INSTANCE=1 turns the runs on (live; off by default)
+// Variants are rewritten from the library's SPIR-V when a run first asks for them; the paired path requires both. V78 can leave a stationary fragment stage untouched. DM_VK_INSTANCE=1 turns the runs on (live; off by default)
 uint64_t vka_enc_total(void); int vka_enc_on(void);
 enum { INST_LOC = 30, INST_BIND = 31, INST_CAP = 256 };
 typedef struct { uint32_t binding, type; uint64_t a, b, c; } ikw;   // a write as compared: buffer, offset, range / sampler, view, layout
@@ -3001,7 +3003,29 @@ typedef struct {
     uint32_t nb, na, used, zb; int zero; VkVertexInputBindingDescription2EXT b[33]; VkVertexInputAttributeDescription2EXT a[32]; uint64_t va[16], vs[16];
 } isnap;
 static isnap g_ia;   // the last direct indexed draw drawn alone that a run could start from
-static struct { int open; isnap base; VkPipeline ipipe; uint32_t wv, wp; VkDeviceSize win_v, win_p; uint32_t *args, *table, n; uint64_t mark;
+// A VS-only run uses the same vertex variant (its flat output has no consumer).
+// Keep per-pair feedback on the replay worker. A new submission invalidates RUN.
+typedef struct {
+    vka_shader *vs, *fs, *variant;
+    uint32_t binding;
+    int slot, fast;
+    unsigned starts, joined;
+} vs78_pair;
+static vs78_pair pairs78[128];
+static struct { unsigned submissions, candidates, refused, throttled, no_variant, pending, started, full, fast; } stats78;
+static void vs78_begin(void) {
+    int enabled = VKA_ENV("DM_VK_INSTANCE_VS_V78", 0) == 1;
+    if (enabled != g_vs78 || stats78.submissions >= 300) {
+        if (g_vs78) VLOG("FG-V78 VS: submissions=%u candidates=%u refused=%u throttled=%u no_variant=%u no_pipeline=%u started=%u full_joined=%u fast_joined=%u",
+            stats78.submissions, stats78.candidates, stats78.refused, stats78.throttled, stats78.no_variant, stats78.pending,
+            stats78.started, stats78.full, stats78.fast);
+        memset(&stats78, 0, sizeof stats78);
+        memset(pairs78, 0, sizeof pairs78);
+        g_vs78 = enabled;
+    }
+    if (enabled) stats78.submissions++;
+}
+static struct { int open; vs78_pair *solo; isnap base; VkPipeline ipipe; uint32_t wv, wp; VkDeviceSize win_v, win_p; uint32_t *args, *table, n; uint64_t mark;
     // the fast join (inst_fast): the moved block's uniform slots and their addresses at the run's first draw, the state generation, the draw's own records
     int fast, iv, ip; vka_range uv, up; uint32_t gen; uint64_t ibuf; int32_t prim, itype; int has_rt, has_sc; p_set_rt rt; p_scissor sc; } RUN;
 static uint64_t g_inst_runs, g_inst_joined, g_inst_falls, g_inst_fast;
@@ -3080,7 +3104,7 @@ void vka_inst_report77(void) {
 }
 // One vertex and one pixel uniform write must move by the same amount.
 // An open run can also return to its base, but cannot change moved slots.
-static enum reason77 inst_cmp(const isnap *s, uint32_t *wv, uint32_t *wp, int64_t *delta, int fixed) {
+static enum reason77 inst_cmp(const isnap *s, uint32_t *wv, uint32_t *wp, int64_t *delta, int fixed, int vs78) {
     if (g_w.n != s->nw) return I77_COUNT;
     int nd = 0; uint32_t m[2] = {0, 0};
     for (uint32_t i = 0; i < g_w.n; i++) {
@@ -3101,8 +3125,16 @@ static enum reason77 inst_cmp(const isnap *s, uint32_t *wv, uint32_t *wp, int64_
     if (!nd) return I77_NONE;
     if (nd == 1) {
         uint32_t stage = g_w.w[m[0]].dstBinding / DMSH_VK_STAGE_BINDINGS;
+        if (!stage && vs78) {
+            uint32_t v = m[0];
+            if (fixed && v != *wv) return I77_FIXED;
+            *wv = v;
+            *delta = (int64_t)g_w.bi[v].offset - (int64_t)s->w[v].b;
+            return fixed ? I77_OK : I77_VS;
+        }
         return !stage ? I77_VS : stage == DMSH_VK_STAGE_FS ? I77_FS : I77_SINGLE;
     }
+    if (fixed && vs78) return I77_FIXED;   // no second write can move in this run
     uint32_t v = m[0], f = m[1];
     if (g_w.w[v].dstBinding >= DMSH_VK_STAGE_BINDINGS || g_w.w[f].dstBinding < DMSH_VK_STAGE_FS * DMSH_VK_STAGE_BINDINGS || g_w.w[f].dstBinding >= (DMSH_VK_STAGE_FS + 1) * DMSH_VK_STAGE_BINDINGS) return I77_STAGE;
     int64_t dv = (int64_t)g_w.bi[v].offset - (int64_t)s->w[v].b, dp = (int64_t)g_w.bi[f].offset - (int64_t)s->w[f].b;
@@ -3110,9 +3142,9 @@ static enum reason77 inst_cmp(const isnap *s, uint32_t *wv, uint32_t *wp, int64_
     if (fixed && (v != *wv || f != *wp)) return I77_FIXED;
     *wv = v; *wp = f; *delta = dv; return I77_OK;
 }
-static enum reason77 inst_start77(const isnap *s, uint32_t *wv, uint32_t *wp, int64_t *delta) {
-    enum reason77 r = inst_cmp(s, wv, wp, delta, 0);
-    if (r == I77_OK && ((VI.zero && VI.zb == INST_BIND) || VI.nb >= 33 || VI.na >= 32)) return I77_VERTEX;
+static enum reason77 inst_start77(const isnap *s, uint32_t *wv, uint32_t *wp, int64_t *delta, int vs78) {
+    enum reason77 r = inst_cmp(s, wv, wp, delta, 0, vs78);
+    if ((r == I77_OK || (vs78 && r == I77_VS)) && ((VI.zero && VI.zb == INST_BIND) || VI.nb >= 33 || VI.na >= 32)) return I77_VERTEX;
     return r;
 }
 // The instanced variant of shader s with the block at binding moved (NULL = none: the rewrite refused it)
@@ -3122,9 +3154,9 @@ static pthread_mutex_t g_ivmu = PTHREAD_MUTEX_INITIALIZER;
 static vka_shader *inst_variant(vka_shader *s, uint32_t binding) { pthread_mutex_lock(&g_ivmu); vka_shader *v = inst_variant_make(s, binding); pthread_mutex_unlock(&g_ivmu); return v; }
 vka_shader *vka_inst_variant(vka_shader *s, uint32_t binding) { return VKA_ENV("DM_VK_INSTANCE", 0) ? inst_variant(s, binding) : NULL; }
 static vka_shader *inst_variant_make(vka_shader *s, uint32_t binding) {
-    static struct { uint64_t key; uint32_t binding; vka_shader *v; } cache[128]; static int ncache;
+    static struct { uint64_t key; uint32_t binding; vka_shader *v; } cache[256]; static int ncache;
     for (int i = 0; i < ncache; i++) if (cache[i].key == s->key && cache[i].binding == binding) return cache[i].v;
-    if (ncache == 128) return NULL;
+    if (ncache == 256) return NULL;
     vka_shader *v = NULL;
     {   // made from the library's SPIR-V (vka_spv_instance)
         VkShaderModule m = vka_shader_inst_module(s, binding, 30);
@@ -3136,6 +3168,54 @@ static vka_shader *inst_variant_make(vka_shader *s, uint32_t binding) {
     cache[ncache].key = s->key; cache[ncache].binding = binding; cache[ncache++].v = v;
     return v;
 }
+// Use the actual CBUF slot, not an address match: two slots can alias.
+// If another descriptor depends on this slot, insist on the full descriptor
+// comparison for every join. Never start with shader storage side effects.
+static int vs78_slot(const vka_shader *vs, const vka_shader *fs, uint32_t binding, int *fast) {
+    int slot = -1;
+    *fast = 1;
+    for (int stage = 0; stage < 2; ++stage) {
+        const vka_shader *s = stage ? fs : vs;
+        for (unsigned i = 0; i < s->e->bind_count; ++i) {
+            const dmsh_vk_bind *b = &s->b[i];
+            if (b->flags & (DMSH_VK_BF_RW | DMSH_VK_BF_ATOMIC)) return -1;
+            if (stage || b->set != DMSH_VK_SET_DRAW || b->binding != binding) continue;
+            if (slot >= 0 || b->kind != DMSH_VK_KIND_CBUF || b->desc != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                b->count != 1 || b->reg < 0 || b->reg >= 16 || (b->flags & DMSH_VK_BF_NOSLOT)) return -1;
+            slot = b->reg;
+        }
+    }
+    if (slot < 0) return -1;
+    for (unsigned i = 0; i < vs->e->bind_count; ++i) {
+        const dmsh_vk_bind *b = &vs->b[i];
+        if (b->set == DMSH_VK_SET_DRAW && b->binding == binding) continue;
+        if ((b->flags & VKA_BF_TABPOOL) || (b->skind == DMSH_VK_KIND_SAMP_UBO && b->sreg == slot) ||
+            (b->reg == slot && (b->kind == DMSH_VK_KIND_CBUF || b->kind == DMSH_VK_KIND_SBUF_UBO ||
+             b->kind == DMSH_VK_KIND_UBO_PTR || b->kind == DMSH_VK_KIND_TEX_UBO ||
+             b->kind == DMSH_VK_KIND_IMG_UBO || b->kind == DMSH_VK_KIND_SAMP_UBO))) *fast = 0;
+    }
+    return slot;
+}
+static vs78_pair *vs78_lookup(vka_shader *vs, vka_shader *fs, uint32_t binding) {
+    unsigned slot = (unsigned)((vs->key ^ fs->key ^ binding) * 0x9e3779b97f4a7c15ull >> 57);
+    stats78.candidates++;
+    for (unsigned i = 0; i < 8; ++i) {
+        vs78_pair *r = &pairs78[(slot + i) & 127];
+        if (!r->vs) {
+            r->vs = vs; r->fs = fs; r->binding = binding;
+            r->slot = vs78_slot(vs, fs, binding, &r->fast);
+            if (r->slot >= 0) r->variant = inst_variant(vs, binding);
+        }
+        if (r->vs != vs || r->fs != fs || r->binding != binding) continue;
+        if (r->slot < 0) break;
+        if (!r->variant) { stats78.no_variant++; return NULL; }
+        // Avoid paying for singleton indirect draws throughout a scene.
+        if (r->starts >= 32 && r->joined * 2 < r->starts) { stats78.throttled++; return NULL; }
+        return r;
+    }
+    stats78.refused++;
+    return NULL;
+}
 static void inst_close(void) { RUN.open = 0; }
 void vka_draw_run_break(void) { inst_close(); }
 static void inst_reset(void) { RUN.open = 0; g_ia.valid = 0; }
@@ -3144,19 +3224,25 @@ void inst_reset_on_ub(void) { inst_reset(); }
 // draw record, targets and scissor; the slots moved by one amount inside the windows. Every other draw takes the full path (which may still join)
 static int inst_fast(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw_idx *di) {
     if (d->bind_gen != RUN.gen || !vka_gmem_gen_eq(RUN.base.mem_gen, vka_gmem_gen())) return 0;   // bounded draw ranges + pair gen
-    if (RUN.n >= INST_CAP) return 0;
+    if (RUN.n >= INST_CAP || (RUN.solo && UB.q.n)) return 0;
     if (vka_enc_total() != RUN.mark) return 0;
     if (di->ind || di->mdi_cnt || di->ibuf != RUN.ibuf || di->count != (int32_t)RUN.base.cnt || di->base_vertex != RUN.base.bv || di->itype != RUN.itype || di->prim != RUN.prim
         || di->instances > 1 || di->base_instance || d->b.base_instance) return 0;
-    for (int st = 0; st < VKA_NSTAGE; st++) { uint32_t allow = st == 0 ? 1u << RUN.iv : st == 1 ? 1u << RUN.ip : 0; /* NVN stages: 0 vertex, 1 fragment */ if (d->ubo_dirty[st] & ~allow) return 0; }
+    for (int st = 0; st < VKA_NSTAGE; st++) { uint32_t allow = st == 0 ? 1u << RUN.iv : st == 1 && !RUN.solo ? 1u << RUN.ip : 0; /* NVN stages: 0 vertex, 1 fragment */ if (d->ubo_dirty[st] & ~allow) return 0; }
     if (has_rt != RUN.has_rt || (has_rt && memcmp(rt, &RUN.rt, sizeof *rt)) || has_sc != RUN.has_sc || (has_sc && memcmp(sc, &RUN.sc, sizeof *sc))) return 0;
-    vka_range v = d->b.ubo[0][RUN.iv], f = d->b.ubo[1][RUN.ip];
-    int64_t dv = (int64_t)v.addr - (int64_t)RUN.uv.addr, dp = (int64_t)f.addr - (int64_t)RUN.up.addr;
-    if (dv != dp || dv < 0 || (dv & 15) || v.size != RUN.uv.size || f.size != RUN.up.size) return 0;
-    if ((uint64_t)dv + RUN.base.w[RUN.wv].c > RUN.win_v || (uint64_t)dv + RUN.base.w[RUN.wp].c > RUN.win_p) return 0;
+    vka_range v = d->b.ubo[0][RUN.iv];
+    int64_t dv = (int64_t)v.addr - (int64_t)RUN.uv.addr;
+    if (dv < 0 || (dv & 15) || v.size != RUN.uv.size || (uint64_t)dv + RUN.base.w[RUN.wv].c > RUN.win_v) return 0;
+    if (!RUN.solo) {
+        vka_range f = d->b.ubo[1][RUN.ip];
+        if (dv != (int64_t)f.addr - (int64_t)RUN.up.addr || f.size != RUN.up.size ||
+            (uint64_t)dv + RUN.base.w[RUN.wp].c > RUN.win_p) return 0;
+    } else {
+        RUN.solo->joined++; stats78.fast++;
+    }
     RUN.table[RUN.n++] = (uint32_t)(dv / 16); RUN.args[1] = RUN.n;
     memset(d->ubo_dirty, 0, sizeof d->ubo_dirty);
-    if (g_inst_stats76) g_i76.fast++;
+    if (g_inst_stats76 && !RUN.solo) g_i76.fast++;
     g_inst_joined++; g_inst_fast++; g_draws++;
     return 1;
 }
@@ -3164,12 +3250,18 @@ static int inst_fast(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scis
 static void inst_fast_arm(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw_idx *di, int first) {
     if (first) {
         RUN.fast = 0; RUN.iv = RUN.ip = -1;
-        for (int i = 0; i < 16; i++) { if (RUN.iv < 0 && d->b.ubo[0][i].addr == g_w.ad[RUN.wv]) RUN.iv = i; if (RUN.ip < 0 && d->b.ubo[1][i].addr == g_w.ad[RUN.wp]) RUN.ip = i; }
-        if (RUN.iv < 0 || RUN.ip < 0 || !g_w.ad[RUN.wv] || !g_w.ad[RUN.wp]) {
-            static int n; if (n++ < 3) { char b[600]; size_t o = 0; for (int i = 0; i < 16; i++) o += (size_t)snprintf(b + o, sizeof b - o, " %llx/%llx", (unsigned long long)d->b.ubo[0][i].addr, (unsigned long long)d->b.ubo[1][i].addr);
-                VLOG("fast join not armed: moved addresses %llx %llx (writes %u %u), slots vs/fs:%s", (unsigned long long)g_w.ad[RUN.wv], (unsigned long long)g_w.ad[RUN.wp], RUN.wv, RUN.wp, b); }
-            return; }
-        RUN.uv = d->b.ubo[0][RUN.iv]; RUN.up = d->b.ubo[1][RUN.ip];
+        if (RUN.solo) {
+            RUN.iv = RUN.solo->slot;
+            if (!RUN.solo->fast || d->b.ubo[0][RUN.iv].addr != g_w.ad[RUN.wv]) return;
+            RUN.uv = d->b.ubo[0][RUN.iv];
+        } else {
+            for (int i = 0; i < 16; i++) { if (RUN.iv < 0 && d->b.ubo[0][i].addr == g_w.ad[RUN.wv]) RUN.iv = i; if (RUN.ip < 0 && d->b.ubo[1][i].addr == g_w.ad[RUN.wp]) RUN.ip = i; }
+            if (RUN.iv < 0 || RUN.ip < 0 || !g_w.ad[RUN.wv] || !g_w.ad[RUN.wp]) {
+                static int n; if (n++ < 3) { char b[600]; size_t o = 0; for (int i = 0; i < 16; i++) o += (size_t)snprintf(b + o, sizeof b - o, " %llx/%llx", (unsigned long long)d->b.ubo[0][i].addr, (unsigned long long)d->b.ubo[1][i].addr);
+                    VLOG("fast join not armed: moved addresses %llx %llx (writes %u %u), slots vs/fs:%s", (unsigned long long)g_w.ad[RUN.wv], (unsigned long long)g_w.ad[RUN.wp], RUN.wv, RUN.wp, b); }
+                return; }
+            RUN.uv = d->b.ubo[0][RUN.iv]; RUN.up = d->b.ubo[1][RUN.ip];
+        }
         RUN.ibuf = di->ibuf; RUN.prim = di->prim; RUN.itype = di->itype;
         RUN.has_rt = has_rt; if (has_rt) RUN.rt = *rt; RUN.has_sc = has_sc; if (has_sc) RUN.sc = *sc;
         RUN.fast = 1;
@@ -4010,8 +4102,8 @@ DRAW_STEP int draw_bind(draw_st *c) {
         if (!ok) { if (ijoin) inst_close(); g_skipped++; return 0; }
         if (ijoin) {
             i_wv = RUN.wv; i_wp = RUN.wp;
-            ijoin = !g_dry_pool && inst_cmp(&RUN.base, &i_wv, &i_wp, &i_d, 1) == I77_OK && i_d >= 0 && !(i_d & 15) && RUN.n < INST_CAP
-                    && (VkDeviceSize)i_d + g_w.bi[i_wv].range <= RUN.win_v && (VkDeviceSize)i_d + g_w.bi[i_wp].range <= RUN.win_p;
+            ijoin = !g_dry_pool && inst_cmp(&RUN.base, &i_wv, &i_wp, &i_d, 1, RUN.solo != NULL) == I77_OK && i_d >= 0 && !(i_d & 15) && RUN.n < INST_CAP
+                    && (VkDeviceSize)i_d + g_w.bi[i_wv].range <= RUN.win_v && (RUN.solo || (VkDeviceSize)i_d + g_w.bi[i_wp].range <= RUN.win_p);
             if (!ijoin) {   // not the run's draw after all: drawn alone with its own pipeline
                 inst_close(); g_inst_falls++;
                 vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); DY.pipe = p; VB.valid = 0; g_pd[0].n = 0;
@@ -4019,29 +4111,35 @@ DRAW_STEP int draw_bind(draw_st *c) {
             }
         } else {   // a run from the last draw drawn alone: the same draw with the object block moved
             int same76 = !g_dry_pool && p == g_ia.p && DY.pipe == p && vka_enc_total() == g_ia.mark && inst_same_draw(&g_ia, i_ib, i_io, i_it, di, d);
+            vs78_pair *solo = NULL;
             if (same76) {
-                enum reason77 reason = inst_start77(&g_ia, &i_wv, &i_wp, &i_d);
+                enum reason77 reason = inst_start77(&g_ia, &i_wv, &i_wp, &i_d, g_vs78);
                 istart = reason == I77_OK;
+                if (g_vs78 && reason == I77_VS && g_w.ad[i_wv] && !g_w.w[i_wv].dstArrayElement &&
+                    V.props.limits.maxVertexOutputComponents >= 4 * (INST_LOC + 1))
+                    solo = vs78_lookup(sh[0], sh[1], g_w.w[i_wv].dstBinding);
                 if (vka_diag77_active) record77(sh[0]->key, sh[1]->key, reason);
             }
             if (g_inst_stats76) { g_i76.same += same76; g_i76.pair += istart; }
-            vka_shader *vv = istart ? inst_variant(sh[0], g_w.w[i_wv].dstBinding) : NULL, *vp = vv ? inst_variant(sh[1], g_w.w[i_wp].dstBinding) : NULL;
+            vka_shader *vv = solo ? solo->variant : istart ? inst_variant(sh[0], g_w.w[i_wv].dstBinding) : NULL;
+            vka_shader *vp = solo ? sh[1] : vv ? inst_variant(sh[1], g_w.w[i_wp].dstBinding) : NULL;
             VkPipeline ip = VK_NULL_HANDLE; VkDeviceSize wv = 0, wp = 0;
             if (vp) { vka_shader *ishv[VKA_NSTAGE]; memcpy(ishv, sh, sizeof ishv); ishv[0] = vv; ishv[1] = vp; ip = vka_gfx_pipeline(ishv, lay, k); }
+            if (solo && !ip) stats78.pending++;
             if (ip) {   // the windows: the block's buffer from the run's first offset, up to 64 KB (the translator's data[4096])
                 VkBuffer b; VkDeviceSize o; uint64_t r;
                 if (g_w.ad[i_wv] && (r = vka_addr_run(g_w.ad[i_wv], 65536, &b, &o)) && b == g_w.bi[i_wv].buffer && o == g_w.bi[i_wv].offset) wv = (r > 65536 ? 65536 : r) & ~(VkDeviceSize)15;
-                if (g_w.ad[i_wp] && (r = vka_addr_run(g_w.ad[i_wp], 65536, &b, &o)) && b == g_w.bi[i_wp].buffer && o == g_w.bi[i_wp].offset) wp = (r > 65536 ? 65536 : r) & ~(VkDeviceSize)15;
+                if (!solo && g_w.ad[i_wp] && (r = vka_addr_run(g_w.ad[i_wp], 65536, &b, &o)) && b == g_w.bi[i_wp].buffer && o == g_w.bi[i_wp].offset) wp = (r > 65536 ? 65536 : r) & ~(VkDeviceSize)15;
                 if (wv > V.ub_range) wv = V.ub_range & ~(VkDeviceSize)15; if (wp > V.ub_range) wp = V.ub_range & ~(VkDeviceSize)15;
             }
-            istart = ip && wv >= g_w.bi[i_wv].range && wp >= g_w.bi[i_wp].range && inst_snap(&RUN.base, p, i_ib, i_io, i_it, di, d)
+            istart = ip && wv >= g_w.bi[i_wv].range && (solo || wp >= g_w.bi[i_wp].range) && inst_snap(&RUN.base, p, i_ib, i_io, i_it, di, d)
                      && vka_scratch(4 * INST_CAP, 16, &i_ta) && vka_scratch(20, 4, &i_aa);
             if (istart) {
                 vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, ip); DY.pipe = ip; VB.valid = 0;
-                g_w.bi[i_wv].range = wv; g_w.bi[i_wp].range = wp;
+                g_w.bi[i_wv].range = wv; if (!solo) g_w.bi[i_wp].range = wp;
                 vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, lay->layout, 0, g_w.n, g_w.w); g_pd[0].n = 0;
                 g_pool_v23[0].pool = VK_NULL_HANDLE;
-                RUN.ipipe = ip; RUN.wv = i_wv; RUN.wp = i_wp; RUN.win_v = wv; RUN.win_p = wp; RUN.n = 1;   // bounded draw ranges
+                RUN.solo = solo; RUN.ipipe = ip; RUN.wv = i_wv; RUN.wp = i_wp; RUN.win_v = wv; RUN.win_p = wp; RUN.n = 1;   // bounded draw ranges
                 RUN.table = (uint32_t *)i_ta.ptr; RUN.args = (uint32_t *)i_aa.ptr; RUN.table[0] = 0;
             } else if (!sets_push(lay, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dry_pool)) { g_skipped++; return 0; }
         }
@@ -4334,7 +4432,12 @@ DRAW_STEP void draw_emit(draw_st *c) {
             free(src); ib = s.buf; io = s.off; it = VK_INDEX_TYPE_UINT16; ibytes = 2 * (VkDeviceSize)di->count;   // bounded draw ranges
             if (restart) VRED_ONCE("primitive restart with widened 8-bit indices");
         } else if (ijoin) {   // the run's next object: its offset in the table, one more instance; nothing recorded unless something was since the run's last draw
-            if (vka_enc_total() == RUN.mark) { RUN.table[RUN.n++] = (uint32_t)(i_d / 16); RUN.args[1] = RUN.n; if (g_inst_stats76) g_i76.joined++; g_inst_joined++; g_draws++; inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 0); PT(8); return; }
+            if (vka_enc_total() == RUN.mark) {
+                RUN.table[RUN.n++] = (uint32_t)(i_d / 16); RUN.args[1] = RUN.n;
+                if (RUN.solo) { RUN.solo->joined++; stats78.full++; }
+                else if (g_inst_stats76) g_i76.joined++;
+                g_inst_joined++; g_draws++; inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 0); PT(8); return;
+            }
             inst_close(); g_inst_falls++;   // (a dynamic state was set for it): drawn alone after all
             vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); DY.pipe = p; VB.valid = 0; g_pd[0].n = 0;
             vin_bind(d); VBC.valid = 0;
@@ -4354,7 +4457,8 @@ DRAW_STEP void draw_emit(draw_st *c) {
         else if (istart) {   // the run's first draw: indirect, its instance count raised by the draws that join
             RUN.args[0] = (uint32_t)di->count; RUN.args[1] = 1; RUN.args[2] = 0; RUN.args[3] = (uint32_t)di->base_vertex; RUN.args[4] = 0;
             vk.vkCmdDrawIndexedIndirect(g_cb, i_aa.buf, i_aa.off, 1, 20); RUN.mark = vka_enc_total(); RUN.open = 1; g_inst_runs++;   // bounded draw ranges
-            if (g_inst_stats76) g_i76.started++;
+            if (RUN.solo) { RUN.solo->starts++; stats78.started++; }
+            else if (g_inst_stats76) g_i76.started++;
             inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 1);
         } else { if (tfc) vka_tf_begin(g_cb); vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst); if (tfc) vka_tf_end(g_cb); }   // tfc: the transform feedback capture around it (vka_tf.c)
     }
