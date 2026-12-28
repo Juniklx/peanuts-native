@@ -41,6 +41,8 @@ static void fbl_pass_begin(void);   // feedback loops (below, beside DY)
 static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_filter = 1, g_pass_keep = 1, g_vb_filter = 1;   // g_prof: this draw is timed (vka_draw)
 // FG-V21: restore legacy draw hot-path gates without reverting modern resource resolution.
 static int g_stage_fast, g_stage_hot_v105, g_draw_env_snapshot;
+static int g_ubo_direct74;
+static uint64_t g_ubo_hits74, g_ubo_misses74;
 static int g_img_trace24;
 // FG-V23: replay thread only. Set 1 and the optional set 2 have independent
 // graphics/compute state. Never retain a binding across command buffers.
@@ -159,6 +161,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     descriptor_begin_v23();
     g_img_trace24 = VKA_ENV("DM_VK_FG_IMG_TRACE", 0) != 0;
     g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
+    g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
     g_stage_hot_v105 = VKA_ENV("DM_VK_STAGE_HOT_V105", 0) != 0;
     g_draw_env_snapshot = VKA_ENV("DM_VK_DRAW_ENV_SNAPSHOT", 0) != 0;
     if (getenv("DM_VK_SB_PEEK")) g_stage_diag |= 1;
@@ -1230,7 +1233,13 @@ static void ubs_tick(void) {
 static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     if (!size || size > V.ub_range) size = size ? V.ub_range : 65536 < V.ub_range ? 65536 : V.ub_range;
     VkBuffer b; VkDeviceSize o;
-    uint64_t run = vka_gpu_addr_run(addr, size, &b, &o);   // resolve virtual pool UBOs
+    uint64_t run = 0;
+    if (g_ubo_direct74) {
+        run = vka_ubo_cached_run(addr, size, &b, &o);
+        if (run) g_ubo_hits74++; else g_ubo_misses74++;
+    }
+    if (!run) run = vka_gpu_addr_run(addr, size, &b, &o);   // includes virtual pools
+    // Even a direct hit must respect deferred updates and the alignment rules below.
     if (UB.q.n && ub_overlaps(addr, run ? run : size)) {
         uint64_t sz = run && run < size ? run : size;
         // a shadow made earlier in this pass is reused while no update since touched its range and no other write was recorded (vka_ub_defer.h memo)
@@ -2242,6 +2251,10 @@ static struct { uint64_t *w; size_t n, cap; } g_pd[2];
 static uint64_t g_pd_skip, g_pd_push, g_pd_skip_all, g_pd_push_all, g_pd_delta_w, g_pd_delta_all;
 // The replay statistics' line: driver segments bound again (DM_VK_DRV_MEMO) and pushes skipped since the last line
 void vka_drv_memo_stats(char *b, size_t n) {
+    if (g_ubo_hits74 || g_ubo_misses74) {
+        VLOG("FG-V74 UBO: direct=%llu fallback=%llu", (unsigned long long)g_ubo_hits74, (unsigned long long)g_ubo_misses74);
+        g_ubo_hits74 = g_ubo_misses74 = 0;
+    }
     static uint64_t h0, m0, s0, p0;
     uint64_t h = g_dm_hit - h0, m = g_dm_miss - m0, sk = g_pd_skip_all - s0, pu = g_pd_push_all - p0;
     h0 = g_dm_hit; m0 = g_dm_miss; s0 = g_pd_skip_all; p0 = g_pd_push_all;

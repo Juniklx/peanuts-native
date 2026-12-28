@@ -1068,12 +1068,30 @@ void vka_mem_rec_thread(void) {
     void *tp = __builtin_thread_pointer(), *none = NULL;
     if (!atomic_load_explicit(&g_rlc_tp, memory_order_relaxed) && VKA_ENV("DM_VK_LC_GLOBAL", 1)) atomic_compare_exchange_strong(&g_rlc_tp, &none, tp);
 }
+static inline unsigned lookup_slot(uintptr_t a) {
+    return (unsigned)((uint64_t)(a >> 16) * 0x9E3779B97F4A7C15ull >> 54);
+}
+
+// Direct placements take precedence over virtual pools in gpu_addr_run.
+// Probe only the recording thread's existing segment cache. A slot covers
+// one contiguous piece between holes, with boff relative to the original
+// buffer. A miss must still go through the full translation and join logic.
+uint64_t vka_ubo_cached_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
+    if (!len || __builtin_thread_pointer() != atomic_load_explicit(&g_rlc_tp, memory_order_relaxed)) return 0;
+    if (g_rlc.gen != atomic_load_explicit(&g_sg_gen, memory_order_acquire)) return 0;
+    const seg_t *e = &g_rlc.s[lookup_slot(addr)];
+    if (addr < e->lo || addr >= e->hi) return 0;
+    *buf = e->buf;
+    *off = addr - e->lo + e->boff;
+    uint64_t available = e->hi - addr;
+    return available < len ? available : len;
+}
 static const seg_t *lookup(uintptr_t a, seg_t *tmp) {   // the segment holding a, or NULL
     lcache *c;
     if (__builtin_thread_pointer() == atomic_load_explicit(&g_rlc_tp, memory_order_relaxed)) c = &g_rlc;
     else { c = t_lc; if (!c) c = t_lc = calloc(1, sizeof *c); }
     uint64_t gen = atomic_load_explicit(&g_sg_gen, memory_order_acquire);
-    unsigned li = (unsigned)((uint64_t)(a >> 16) * 0x9E3779B97F4A7C15ull >> 54);
+    unsigned li = lookup_slot(a);
     seg_t *e = c ? &c->s[li] : NULL;
     if (e && c->gen == gen) {
         if (a >= e->lo && a < e->hi) return e;
