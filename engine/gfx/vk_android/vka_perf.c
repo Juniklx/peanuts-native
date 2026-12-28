@@ -12,6 +12,18 @@
 #include <stdatomic.h>
 
 #include "vka_ground81.h"
+#include "vka_write82.h"
+// Only publish counters at submission boundaries, never atomically per binding.
+static _Atomic int phase82;
+static _Atomic unsigned writes82[2], reused82;
+int vka_write82_begin(int previous, unsigned total, unsigned hits) {
+    if (previous && total) {
+        atomic_fetch_add(&writes82[previous-1], total);
+        if (hits) atomic_fetch_add(&reused82, hits);
+    }
+    return atomic_load(&phase82);
+}
+
 static _Atomic int phase81, probe81;
 static _Atomic unsigned copies81[2];
 int vka_ground81_phase(void) { return atomic_load(&phase81); }
@@ -288,6 +300,14 @@ static void pace_tick(double period_s) {
         advance80(&sweep, 0);
         atomic_store(&published80, 0);
     }
+    // Reuse V81's balanced schedule with independent state and no GPU probes.
+    static ground81_state desc82;
+    int run82 = desc82.block < 8 && ms == 1000 && VKA_ENV("DM_VK_WRITE_AB_V82", 0) == 1 &&
+        !VKA_ENV("DM_LSFG", 0) && !VKA_ENV("DM_VK_SWEEP_V80", 0) && !VKA_ENV("DM_VK_GROUND_AB_V81", 0);
+    if (!run82 && desc82.warm && desc82.block < 8) {
+        ground81_step(&desc82, 0);
+        atomic_store(&phase82, 0);
+    }
     static ground81_state trial;
     int run81 = trial.block < 8 && ms == 1000 && VKA_ENV("DM_VK_GROUND_AB_V81", 0) == 1 &&
         !VKA_ENV("DM_LSFG", 0) && !VKA_ENV("DM_VK_SWEEP_V80", 0) &&
@@ -327,6 +347,18 @@ static void pace_tick(double period_s) {
         if (!valid && p) VLOG("FG-V80 interrupted: discard partial block %d", sweep.block + 1);
         atomic_store(&published80, advance80(&sweep, valid));
         if (sweep.block == 12) VLOG("FG-V80 complete: restored V79");
+    }
+    if (run82) {
+        int p = ground81_phase(desc82);
+        unsigned a = atomic_exchange(&writes82[0], 0), b = atomic_exchange(&writes82[1], 0);
+        unsigned hits = atomic_exchange(&reused82, 0);
+        int valid = nf >= 15 && s <= 1.5 && draws >= P.draws0 && (draws - P.draws0) / nf >= 3500;
+        if (p && desc82.tick >= 2 && (p == 2 ? (!b || a) : (!a || b))) valid = 0;
+        if (p) VLOG("FG-V82 writes: frame=%llu block=%d mode=%c sample=%d baseline=%u trial=%u reused=%u fps=%.3f thermal=%d valid=%d",
+            (unsigned long long)f, desc82.block + 1, p == 2 ? 'B' : 'A',
+            valid && desc82.tick >= 2 ? desc82.tick - 1 : 0, a, b, hits, nf / s, th, valid);
+        atomic_store(&phase82, ground81_step(&desc82, valid));
+        if (desc82.block == 8) VLOG("FG-V82 complete: restored original writes");
     }
     if (run81) {
         int p = ground81_phase(trial);

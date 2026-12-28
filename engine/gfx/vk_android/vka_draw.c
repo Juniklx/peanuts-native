@@ -10,6 +10,9 @@
 #include "vka_draw_int.h"
 #include "vka_ui40.h"
 #include "vka_ground81.h"
+#include "vka_write82.h"
+static int mode82;
+static unsigned total82, hits82;
 #include "vka_draw_range.h"   // bounded draw ranges
 #include "vka_ub_defer.h"     // coalesced inline uniform buffer updates
 static void fbl_pass_begin(void);   // feedback loops (below, beside DY)
@@ -169,6 +172,8 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     ss_begin77();
     vs78_begin();
     ground79_begin();
+    mode82 = vka_write82_begin(mode82, total82, hits82);
+    total82 = hits82 = 0;
     g_inst_stats76 = VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0) != 0;
     g_image_walk75 = VKA_ENV("DM_VK_IMAGE_WALK_V75", 0) != 0;
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
@@ -1999,6 +2004,8 @@ static int scene_index(unsigned layout, unsigned b) {
 }
 //
 static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const vka_res *r, int n, int pool, c0_at *c0) {
+    int reuse82 = mode82 == 2 && st < 2;
+    unsigned matched82 = 0;
     int tbuf_gw = vka_tex_gw_tbuf_pending(0, UINT64_MAX);
     const unsigned diag = g_stage_fast ? g_stage_diag : 7u;
     for (int i = 0; i < n; i++) {
@@ -2006,7 +2013,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         uint32_t k = g_w.n;
         VkWriteDescriptorSet *w = &g_w.w[k]; VkDescriptorBufferInfo *bi = &g_w.bi[k]; VkDescriptorImageInfo *ii = &g_w.ii[k];
         g_w.ad[k] = r[i].what == VKA_R_BUF ? r[i].addr : 0; g_w.dim[k] = r[i].dim;
-        *w = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = r[i].binding, .dstArrayElement = r[i].elem, .descriptorCount = 1, .descriptorType = (VkDescriptorType)r[i].desc};
+        matched82 += write82_prepare(w, r[i].binding, r[i].elem, (VkDescriptorType)r[i].desc, reuse82);
         // Same UBO resolver and fallback as the generic case, only when no
         // buffer observation is requested or outstanding.
         if (g_stage_hot_v105 && !(diag & 3u) &&
@@ -2187,6 +2194,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         }
         g_w.n++;
     }
+    if (mode82 && st < 2) { total82 += (unsigned)n; hits82 += matched82; }
     return 1;
 }
 // Each stage's bindings, walked once a draw or dispatch (walk_all): the images first used are made from them (make_images), then set 0 is written from them (bind_sets)
