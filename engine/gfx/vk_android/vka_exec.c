@@ -5,6 +5,7 @@
 // until the shader side lands. Every transfer op is followed by a full memory barrier: correct, not fast
 #include "vka.h"
 #include "vka_chunk76.h"
+#include "vka_overlap86.h"
 #include "vka_sweep80.h"
 static int g_pass80;
 #include "../nvn/nvn_gpu.h"
@@ -34,6 +35,7 @@ enum { NQS = 8 };
 static qstate g_qs[NQS]; static int g_nqs;
 enum { NSLOT = 8 };
 enum { NCHUNK = 32 };
+static overlap86_slot slots86[NSLOT];
 #define VKA_CHUNK_PASS_DEFAULT 150
 static int g_balance76, g_target76;
 static struct {
@@ -492,6 +494,7 @@ static void gpu_slot_done(unsigned slot) {   // the slot's fence is done: its tw
     int ok = !qf.get(V.dev, g_qp, slot * QPS, 2 * np, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT);
     if (atomic_load(&g_gpu[k].frame) != f) return;
     if (ok && t[2 * np - 1] > t[0]) {
+        if (slots86[slot].block) vka_overlap86_record(&slots86[slot], t, np, g_ts_ns);
         // Busy: each part from its top (or the previous part's bottom, when the part's top was written while the previous part still ran) to its bottom
         uint64_t busy = 0, prev = 0, pmax = 0; uint32_t imax = 0;
         for (uint32_t i = 0; i < np; i++) { uint64_t a = t[2 * i] > prev ? t[2 * i] : prev, b = t[2 * i + 1]; if (b > a) { busy += b - a; if (b - a > pmax) { pmax = b - a; imax = i; } } if (b > prev) prev = b; }
@@ -684,6 +687,12 @@ void vka_rp_sub_begin(uint64_t reserved) {   // known before texture prepare, no
         : g_chunk_draws;
     g_nx = 0; g_chunk_d0 = g_stat_draws;
     g_t_begin += now_ns() - tb0;
+    // Tag the slot when recording begins, not when the fence completes.
+    int block86 = vka_overlap86_block();
+    slots86[k] = (overlap86_slot){0};
+    if (block86 && !cont && !profile && g_balance76 && g_chunk_draws == 125 &&
+        g_target76 > 125 && g_slot_ts[k] && !vka_gp_split())
+        slots86[k] = (overlap86_slot){.block=block86, .target=g_target76};
 }
 
 // A long submission goes to the queue in parts, so the GPU starts on its first passes while the rest is recorded: before the first pass after DM_VK_CHUNK draws (default
@@ -750,6 +759,12 @@ static void chunk(void) {
     vka_qtrace(QT_PART, S.serial, g_cur_fence, 0, part, 0, 0, 0, NULL);
     g_cb = next; vka_gbar_cb(g_cb);
     vka_draw_cb_switch(g_cb); vka_gp_part(g_cb);
+    if (slots86[k].block) {
+        if (g_nx == 1) slots86[k].first_ns = now_ns() - g_sub_t0;
+        if (g_nx == 21) slots86[k].late_start_ns = now_ns();
+        if (retry84_enabled(slots86[k].block))
+            g_target76 = overlap86_target(slots86[k].target, g_nx);
+    }
     g_chunk_d0 = g_stat_draws; g_n_chunks++;
 }
 // DM_VK_CHUNK_PASS's default, on its own line to change after a wider comparison: 150 since 2026-11-21 (was 600), measured only on Breath of the Wild with
@@ -832,6 +847,11 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     int n = g_npost; g_npost = 0;
     ops = carry_take(fence, signal, ops, &n);
     if (!g_cb) { if (signal) vka_fence_cpu(signal, ops, n, post_run); else free(ops); return fence; }
+    overlap86_slot *sample86 = &slots86[(g_slot_i - 1) % NSLOT];
+    if (sample86->block) {
+        sample86->draws = g_stat_draws - g_sub_draws0;
+        g_target76 = sample86->target; // report the nominal V76 target
+    }
     vka_diag77_submission(g_stat_draws - g_sub_draws0);
     S.prior_draws76 = g_balance76 ? g_stat_draws - g_sub_draws0 : 0;
     if (S.prior_draws76) {
@@ -869,6 +889,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     if (g_slot_ts[k]) qf.write(g_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qp, k * QPS + 2 * (g_slot_parts[k] - 1) + 1);
     vka_gp_commit(g_cb, fence);
     VkResult r = vk.vkEndCommandBuffer(g_cb);
+    if (sample86->late_start_ns) sample86->late_ns = now_ns() - sample86->late_start_ns;
     g_rec_ns += now_ns() - g_sub_t0;
     g_hrec[fence % NHREC] = (typeof(g_hrec[0])){fence, g_frame, S.serial, g_stat_draws - g_sub_draws0, g_stat_ops - g_sub_ops0, g_stat_skipped - g_sub_skip0, now_ns() - g_sub_t0, 0};
     vka_tex_gw_commit(fence);

@@ -18,6 +18,17 @@
 #include <pthread.h>
 #include <string.h>
 #include "vka_feedback85.h"
+#include "vka_overlap86.h"
+static _Atomic int phase86;
+static pthread_mutex_t lock86 = PTHREAD_MUTEX_INITIALIZER;
+static overlap86_stats totals86[4];
+int vka_overlap86_block(void) { return atomic_load(&phase86); }
+void vka_overlap86_record(const overlap86_slot *slot, const uint64_t *ticks, unsigned np, double ns) {
+    if (slot->block < 1 || slot->block > 4) return;
+    pthread_mutex_lock(&lock86);
+    overlap86_add(&totals86[slot->block-1], slot, ticks, np, ns);
+    pthread_mutex_unlock(&lock86);
+}
 static _Atomic int phase85;
 static pthread_mutex_t lock85 = PTHREAD_MUTEX_INITIALIZER;
 static feedback85_counts totals85[4];
@@ -354,6 +365,18 @@ static void pace_tick(double period_s) {
         atomic_store(&published80, 0);
     }
     // Reuse V81's balanced schedule with independent state and no GPU probes.
+    static ground81_state queue86;
+    static unsigned missing86;
+    int run86 = queue86.block < 4 && ms == 1000 && VKA_ENV("DM_VK_OVERLAP_AB_V86", 0) == 1 &&
+        !VKA_ENV("DM_LSFG", 0) && VKA_ENV("DM_VK_CHUNK", 150) == 125 &&
+        VKA_ENV("DM_VK_CHUNK_PASS", 150) == 125 && VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0) &&
+        !VKA_ENV("DM_VK_GPUPROF_SPLIT", 0) && !VKA_ENV("DM_VK_FEEDBACK_AB_V85", 0) &&
+        !VKA_ENV("DM_VK_SWEEP_V80", 0) && !VKA_ENV("DM_VK_GROUND_AB_V81", 0) &&
+        !VKA_ENV("DM_VK_WRITE_AB_V82", 0) && !VKA_ENV("DM_VK_UBO_AB_V83", 0) && !VKA_ENV("DM_VK_RETRY_AB_V84", 0);
+    if (!run86 && queue86.warm && queue86.block < 4) {
+        retry84_step(&queue86, 0);
+        atomic_store(&phase86, 0);
+    }
     static ground81_state fb85;
     int run85 = fb85.block < 4 && ms == 1000 && VKA_ENV("DM_VK_FEEDBACK_AB_V85", 0) == 1 &&
         !VKA_ENV("DM_LSFG", 0) && VKA_ENV("DM_VK_TEX_MEMO", 1) && !VKA_ENV("DM_VK_RETRY_AB_V84", 0) &&
@@ -427,6 +450,32 @@ static void pace_tick(double period_s) {
         if (!valid && p) VLOG("FG-V80 interrupted: discard partial block %d", sweep.block + 1);
         atomic_store(&published80, advance80(&sweep, valid));
         if (sweep.block == 12) VLOG("FG-V80 complete: restored V79");
+    }
+    if (run86) {
+        int block = vka_overlap86_block();
+        int valid = nf >= 15 && s <= 1.5 && draws >= P.draws0 && (draws - P.draws0) / nf >= 4200;
+        pthread_mutex_lock(&lock86);
+        overlap86_stats t = totals86[queue86.block];
+        unsigned mixed = 0;
+        for (int i=0;i<4;i++) if (i != queue86.block) mixed += totals86[i].n;
+        memset(totals86, 0, sizeof totals86);
+        pthread_mutex_unlock(&lock86);
+        if (block && queue86.tick >= 2 && valid && t.n < nf/2) ++missing86;
+        if (block && queue86.tick >= 2 && (t.n < nf/2 || mixed)) valid = 0;
+        double n86 = t.n ? t.n : 1;
+        if (block) VLOG("FG-V86 overlap: frame=%llu block=%d mode=%c sample=%d timed=%u parts=%.2f capped=%u first_ms=%.3f late_ms=%.3f busy1=%.3f busy2=%.3f busy3=%.3f gap1=%.3f gap2=%.3f gap3=%.3f fps=%.3f thermal=%d valid=%d",
+            (unsigned long long)f, block, retry84_enabled(block) ? 'B' : 'A',
+            valid && queue86.tick >= 2 ? queue86.tick - 1 : 0, t.n, t.parts/n86, t.capped,
+            t.first/n86, t.late/n86, t.busy[0]/n86, t.busy[1]/n86, t.busy[2]/n86,
+            t.gap[0]/n86, t.gap[1]/n86, t.gap[2]/n86, nf/s, th, valid);
+        if (missing86 >= 3) {
+            queue86.block = 4;
+            atomic_store(&phase86, 0);
+            VLOG("FG-V86 stopped: insufficient completed GPU timestamps, restored V76 balance");
+        } else {
+            atomic_store(&phase86, retry84_step(&queue86, valid));
+            if (queue86.block == 4) VLOG("FG-V86 complete: restored V76 balance");
+        }
     }
     if (run85) {
         int block = atomic_load(&phase85);
