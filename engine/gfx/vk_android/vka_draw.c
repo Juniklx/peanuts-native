@@ -15,6 +15,7 @@
 #include "vka_retry84.h"
 #include "vka_feedback85.h"
 #include "vka_batch87.h"
+#include "vka_focus89.h"
 static int block87;
 static unsigned writes87;
 static ubo83_span slots83[2][64];
@@ -967,6 +968,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         for (int i = 0; i < n && bn < sizeof b; i++) if (ca[i].imageView) bn += (size_t)snprintf(b + bn, sizeof b - bn, " c%d:%d%s", i, R.cf[i], ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
         if (dp || sp) snprintf(b + bn, bn < sizeof b ? sizeof b - bn : 0, " d:%d%s", R.df ? R.df : R.sf, (dp ? dp : sp)->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
         vka_gp_pass(b);
+        vka_focus89_pass(s_im[0] ? s_im[0]->serial : 0, s_im[8] ? s_im[8]->serial : 0);
     }
     R.classic = 0;
     if (vka_classic_rp()) {   // DM_VK_CLASSIC_RP: the same pass as a VkRenderPass with an imageless framebuffer
@@ -4528,7 +4530,23 @@ DRAW_STEP void draw_emit(draw_st *c) {
     if (g_fs_sub) g_sub_drawn = 1;   // (prepass_draw: its depth reached the draw)
     // The draw
     uint32_t binst = d->b.base_instance;   // bounded draw ranges
-    if (vka_gp_active) vka_gp_note(mesh ? 'm' : 'v', mesh ? sh[7]->key : sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0, mesh ? (ind ? 0 : (uint64_t)dw->count) : (uint64_t)(dw ? dw->count : di->count) * inst);
+    if (vka_gp_active) {
+        char kind = mesh ? 'm' : 'v';
+        uint64_t geom = mesh ? sh[7]->key : sh[0] ? sh[0]->key : 0;
+        uint64_t fs = sh[1] ? sh[1]->key : 0;
+        uint64_t work = mesh ? (ind ? 0 : (uint64_t)dw->count) : (uint64_t)(dw ? dw->count : di->count) * inst;
+        vka_gp_note(kind, geom, fs, work);
+        if (vka_focus89_draw(kind, geom, fs, work) && sh[1]) {
+            // Guest bindings before view/snapshot substitution, as in rs26_input.
+            for (int i = 0; i < g_wk.n[1]; ++i) {
+                const vka_res *r = &g_wk.r[1][i];
+                if (r->tid <= 0 || (r->what != VKA_R_TEX && r->what != VKA_R_IMG)) continue;
+                int helper = sh[1]->rs_fetch && vkrs_fb_has(&sh[1]->rs_fb, r->binding);
+                char *meta = vka_focus89_input(r->binding, r->elem, r->tid, helper, r->what == VKA_R_IMG);
+                if (meta && !vka_scale_meta26(r->tid, NULL, meta, META89)) meta[0] = 0;
+            }
+        }
+    }
     vka_rcg_begin();   // DM_VK_RC_GPU: under the render condition the GPU decides (ended after the draw by vka_exec.c, or at the pass end)
     if (memu_e) {   // through compute: the record's arguments, which the batch's passes wrote (vka_memu_draw.inc)
         VkDeviceSize ro = MB.rec.off + ((VkDeviceSize)memu_e->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_DRAW) * 4;

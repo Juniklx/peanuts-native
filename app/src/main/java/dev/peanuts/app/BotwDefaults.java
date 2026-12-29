@@ -46,6 +46,7 @@ final class BotwDefaults {
         // Retain direct UBO spans during sparse GPU profiling.
         "DM_VK_UBO_SPAN_V83=1",
         "DM_VK_HOT_V88=1",
+        "DM_VK_FOCUS_V89=1",
         // V79 terrain scheduling experiment. Keep the V37 input checks and copies.
         "DM_VK_GROUND_BATCH_V79=1",
         // Retain the V78 fast path. Game settings still control instanced draws.

@@ -11,10 +11,11 @@ code = r"""
 #include <string.h>
 #include <vulkan/vulkan_core.h>
 static char lines[64][2048];
-static int nlines, every=-1, fg;
+static int nlines, every=-1, fg, focus;
 #define VLOG(...) do { assert(nlines<64); snprintf(lines[nlines++],2048,__VA_ARGS__); } while(0)
 #define VRED VLOG
 static int env(const char *k, int d) {
+    if (!strcmp(k,"DM_VK_FOCUS_V89")) return focus;
     if (!strcmp(k,"DM_VK_HOT_V88")) return 1;
     if (!strcmp(k,"DM_VK_GPUPROF")) return every;
     if (!strcmp(k,"DM_LSFG")) return fg;
@@ -82,6 +83,44 @@ int main(void) {
     assert(contains("ms=2.0000 steps=2 draws=12 fs=0000000000000007 geom=-/"));
     assert(contains("ms=3.0000 steps=3 draws=18"));
     assert(!contains("fs=0000000000000008"));
+    assert(!contains("FG-V89 focus:"));
+    nlines=0; focus=1;
+    for(int f=246;f<=393;f++) { draws+=4500; vka_gp_sub_begin(cb,f); }
+    assert(vka_gp_active && focus89.detail && schedule88.attempts==2);
+    vka_gp_pass("2000x1125x1 c0:122 d:124"); ++vka_n_rp; vka_focus89_pass(123,456);
+    for(int i=0;i<10;i++) {
+        vka_gp_note('v',1,2+i,3);
+        assert(vka_focus89_draw('v',1,2+i,3));
+        char *meta=vka_focus89_input(259,0,4,1,0);
+        assert(meta && !meta[0]);
+        if(!i) strcpy(meta,"111");
+    }
+    vka_gp_mark(cb,"test",4);
+    assert(!vka_focus89_draw('v',1,2,3));
+    uint64_t px=UINT64_C(0xecb4242efaf4042b);
+    vka_gp_pass("800x450x1 c0:122"); ++vka_n_rp; vka_focus89_pass(44,0);
+    assert(!vka_focus89_draw('v',1,px,3));
+    vka_gp_mark(cb,"test",5);
+    vka_gp_pass("2400x1350x1 c0:43"); ++vka_n_rp; vka_focus89_pass(456,0);
+    assert(!vka_focus89_draw('v',1,4,3));
+    vka_gp_note('v',1,px,3);
+    assert(vka_focus89_draw('v',1,px,3));
+    vka_gp_mark(cb,"test",6);
+    vka_gp_commit(cb,12); vka_gp_sub_begin(cb,394);
+    assert(!contains("FG-V89 focus:"));
+    done=12; vka_gp_sub_begin(cb,395);
+    assert(contains("sample=2 detail=1 draws=11 inputs=10 lost=0 clipped=0"));
+    assert(contains("step=1 valid=1 ms=1.0000 total_draws=10"));
+    assert(contains("index=10 target=1 color=123 depth=456"));
+    assert(contains("index=11 target=3 color=456 depth=0"));
+    assert(contains("storage=0 meta=111") && contains("storage=0 meta=-"));
+    begin89(1,8); g_pass_new=1;
+    strcpy(g_pass,"2400x1350x1 c0:64"); vka_focus89_pass(42,0);
+    for(int i=0;i<33;i++) vka_focus89_draw('v',1,UINT64_C(0xbd7ffdd435c6c3bc),3);
+    for(int i=0;i<193;i++) vka_focus89_input(0,0,1,0,0);
+    assert(focus89.n==32 && focus89.lost==1 && focus89.ni==192 && focus89.missing==1);
+    begin89(1,3); assert(!focus89.detail && !focus89.n && !focus89.ni);
+
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
@@ -92,4 +131,4 @@ with tempfile.TemporaryDirectory() as tmp:
                         "-I", root / "third_party/vulkan-headers/include",
                         "-I", vk, "-x", "c", "-", "-o", binary], input=code, text=True, check=True)
         subprocess.run([binary], check=True)
-print("V88 GPU sampling, fences, mixed keys, overrides and overflow passed")
+print("V88/V89 GPU sampling and selective binding traces, fences, mixed keys, overrides and overflow passed")
