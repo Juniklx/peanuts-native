@@ -43,9 +43,9 @@ final class BotwDefaults {
         "DM_VK_CHUNK=125",
         "DM_VK_CHUNK_PASS=125",
         "DM_VK_CHUNK_BALANCE_V76=1",
-        // Keep the experimental direct UBO path constant during the V87 trial.
+        // Retain direct UBO spans during sparse GPU profiling.
         "DM_VK_UBO_SPAN_V83=1",
-        "DM_VK_BATCH_AB_V87=1",
+        "DM_VK_HOT_V88=1",
         // V79 terrain scheduling experiment. Keep the V37 input checks and copies.
         "DM_VK_GROUND_BATCH_V79=1",
         // Retain the V78 fast path. Game settings still control instanced draws.

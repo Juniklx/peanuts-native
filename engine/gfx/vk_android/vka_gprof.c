@@ -14,6 +14,7 @@
 #include "vka.h"
 #include "vka_ground81.h"
 #include "vka_crash64.h"
+#include "vka_hot88.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -22,6 +23,9 @@ enum { NK = 4 };
 typedef struct { char k; uint64_t key, pkey; uint32_t n; uint64_t work; } gp_key;   // k: 'v' vertex draw, 'm' mesh draw, 'c' dispatch
 typedef struct { uint32_t nv, nm, nc, nk; gp_key key[NK]; } gp_what;
 typedef struct { const char *file; int line; int kind; uint64_t draws, passes, ops; char desc[DESC]; gp_what w; } gp_mark;   // kind: 0 barrier, 1 submission start, 2 part start, 3 commit
+static hot88_schedule schedule88;
+static hot88_keys current88, keys88[NQ];
+static int auto88;
 static gp_mark g_m[NQ]; static int g_n;
 static VkQueryPool g_qp; static int g_ok = -1; static double g_tick_ns;
 static PFN_vkCmdWriteTimestamp g_write; static PFN_vkCmdResetQueryPool g_reset; static PFN_vkGetQueryPoolResults g_get;
@@ -35,6 +39,7 @@ int vka_gp_split(void) { return vka_gp_active ? g_split : 0; }
 static gp_what g_w;                     // what the open step recorded so far
 void vka_gp_note(char k, uint64_t key, uint64_t pkey, uint64_t work) {
     if (!vka_gp_active) return;
+    if (auto88) hot88_note(&current88, k, key, pkey);
     if (k == 'm') g_w.nm++; else if (k == 'c') g_w.nc++; else g_w.nv++;
     uint32_t i = 0; while (i < g_w.nk && !(g_w.key[i].k == k && g_w.key[i].key == key && g_w.key[i].pkey == pkey)) i++;
     if (i == g_w.nk) { if (g_w.nk == NK) return; g_w.key[g_w.nk++] = (gp_key){k, key, pkey, 0, 0}; }
@@ -68,6 +73,7 @@ static void mark(VkCommandBuffer cb, int kind, const char *file, int line) {
     uint64_t sk, di, pi; vka_draw_stats(&m->draws, &sk, &di, &pi); (void)sk; (void)di; (void)pi;
     extern uint64_t vka_n_rp; m->passes = vka_n_rp; uint64_t subs, rec; vka_exec_counts(&m->ops, &subs, &rec);
     if (g_pass_new) { memcpy(m->desc, g_pass, DESC); g_pass_new = 0; } else m->desc[0] = 0;
+    if (auto88) { keys88[g_n] = current88; current88 = (hot88_keys){0}; }
     m->w = g_w; memset(&g_w, 0, sizeof g_w);
     vka_enc_sync();
     g_write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qp, (uint32_t)g_n);
@@ -109,6 +115,45 @@ static void report64(const step *steps, int ns) {
              (unsigned long long)g.draws, g.name);
     }
 }
+static int rank88(const void *a, const void *b) {
+    double diff = ((const hot88_group *)b)->ms - ((const hot88_group *)a)->ms;
+    return (diff > 0) - (diff < 0);
+}
+static void report88(const step *steps, int ns, double pass) {
+    static hot88_table shapes, pixels;
+    shapes.count = pixels.count = 0;
+    shapes.overflow = pixels.overflow = 0;
+    double unknown = 0, mixed = 0, single = 0, empty = 0;
+    for (int k = 0; k < ns; ++k) {
+        int i = steps[k].i;
+        const gp_mark *b = &g_m[i], *a = b - 1;
+        if (b->passes <= a->passes) continue;
+        double ms = steps[k].ms;
+        hot88_keys keys = keys88[i];
+        if (b->passes - a->passes != 1 || !b->desc[0]) { unknown += ms; continue; }
+        hot88_add(&shapes, b->desc, (hot88_keys){.draws=keys.draws}, ms);
+        if (!keys.draws) { empty += ms; continue; }
+        if (keys.mixed || b->w.nc) { mixed += ms; continue; }
+        single += ms;
+        hot88_add(&pixels, b->desc, keys, ms);
+    }
+    VLOG("FG-V88 GPU: sample=%u frame=%llu draws=%llu full=%d pass_ms=%.4f single_ms=%.4f mixed_ms=%.4f empty_ms=%.4f unknown_ms=%.4f shape_overflow_ms=%.4f pixel_overflow_ms=%.4f",
+         schedule88.attempts, (unsigned long long)g_frame,
+         (unsigned long long)(g_m[g_n-1].draws - g_m[0].draws), g_n == NQ,
+         pass, single, mixed, empty, unknown, shapes.overflow, pixels.overflow);
+    for (int mode = 0; mode < 2; ++mode) {
+        hot88_table *t = mode ? &pixels : &shapes;
+        qsort(t->groups, t->count, sizeof(t->groups[0]), rank88);
+        for (unsigned j = 0; j < t->count && j < 10; ++j) {
+            const hot88_group *g = &t->groups[j];
+            VLOG("FG-V88 %s: frame=%llu rank=%u ms=%.4f steps=%u draws=%u fs=%016llx geom=%c/%016llx shape=%s",
+                 mode ? "pixel" : "shape", (unsigned long long)g_frame, j+1,
+                 g->ms, g->steps, g->keys.draws, (unsigned long long)g->keys.pixel,
+                 !mode || g->keys.varied ? '-' : g->keys.kind,
+                 (unsigned long long)(g->keys.varied ? 0 : g->keys.geometry), g->shape);
+        }
+    }
+}
 static void report(void) {
     static uint64_t t[NQ];
     if (g_get(V.dev, g_qp, 0, (uint32_t)g_n, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT)) { VLOG("gpu prof: frame %llu: results not ready", (unsigned long long)g_frame); return; }
@@ -124,6 +169,9 @@ static void report(void) {
     }
     VLOG("gpu prof: frame %llu: %d timestamps, %.2f ms GPU: passes %.2f ms (%d), dispatches %.2f ms (%d), clears / copies %.2f ms, steps with nothing recorded (barriers, uploads, writebacks) %.2f ms",
          (unsigned long long)g_frame, g_n, tot, pass, npass, disp, ndisp, xfer, bare);
+    if (auto88 && g_n > 1) {
+        report88(s, ns, pass);
+    }
     if (auto64) report64(s, ns);
     if (VKA_ENV("DM_VK_GPUPROF_LIST", 0))   // every step in order
         for (int k = 0; k < ns; k++) { const gp_mark *a = &g_m[s[k].i - 1], *b = &g_m[s[k].i];
@@ -132,7 +180,7 @@ static void report(void) {
                  (unsigned long long)(b->ops - a->ops), b->desc[0] ? "; pass " : "", b->desc, ws); }
     if (g_split) split_report(s, ns);   // the steps still in GPU order
     qsort(s, (size_t)ns, sizeof *s, by_ms);
-    for (int k = 0; k < ns && k < 16; k++) {
+    for (int k = 0; k < ns && k < 16 && !auto88; k++) {
         const gp_mark *a = &g_m[s[k].i - 1], *b = &g_m[s[k].i];
         char ws[200]; what_str(&b->w, ws, sizeof ws);
         VLOG("gpu prof:  #%d %.3f ms: %s:%d, %llu draws, %llu passes, %llu ops%s%s%s", s[k].i, s[k].ms, b->file, b->line, (unsigned long long)(b->draws - a->draws),
@@ -150,6 +198,7 @@ static void report(void) {
         for (int j = 0; j < ncs && j < 16 && ln < sizeof line; j++) ln += (size_t)snprintf(line + ln, sizeof line - ln, " %016llx %dx %.2fms (%llu wg);", (unsigned long long)cs[j].key, cs[j].n, cs[j].ms, (unsigned long long)cs[j].wg);
         VLOG("gpu prof: steps with mesh draws %.2f ms (%d), vertex draws only %.2f ms (%d), single dispatches %.2f ms; by compute shader:%s", mms, nms, vms, nvs, cms, line);
     }
+    if (auto88) return;
     // by barrier site: count and time
     struct { const char *f; int l; int n; double ms; } site[64]; int nsite = 0;
     for (int k = 0; k < ns; k++) { const gp_mark *b = &g_m[s[k].i]; int j = 0;
@@ -212,6 +261,12 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
     if (g_state == 2 && vka_done() >= g_fence) { report(); g_state = 0; }
     if (g_state == 1 && frame != g_frame) { g_state = 2; vka_gp_active = 0; g_cb = VK_NULL_HANDLE; }
     if (g_state == 2 && vka_done() >= g_fence) { report(); g_state = 0; }
+    int due88 = 0;
+    if (schedule88.attempts < LIMIT88 && VKA_ENV("DM_VK_HOT_V88", 0) == 1) {
+        uint64_t draws;
+        vka_draw_stats(&draws, NULL, NULL, NULL);
+        due88 = hot88_due(&schedule88, frame, draws);
+    }
     if (g_state == 0) {
         int every = VKA_ENV("DM_VK_GPUPROF", -1);
         auto64 = every == -1 && seen64 && crash64_due(frame, seen64, g_last_frame, samples64) &&
@@ -222,11 +277,24 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
             every = 1;
             VLOG("FG-V81 probe: frame=%llu mode=%d", (unsigned long long)frame, vka_ground81_phase());
         }
+        auto88 = due88 && every == -1 && !VKA_ENV("DM_VK_GPUPROF_SPLIT", 0) &&
+            !VKA_ENV("DM_LSFG", 0) && !VKA_ENV("DM_VK_DIAG_V77", 0) &&
+            !VKA_ENV("DM_VK_SWEEP_V80", 0) && !VKA_ENV("DM_VK_GROUND_AB_V81", 0) &&
+            !VKA_ENV("DM_VK_WRITE_AB_V82", 0) && !VKA_ENV("DM_VK_UBO_AB_V83", 0) &&
+            !VKA_ENV("DM_VK_RETRY_AB_V84", 0) && !VKA_ENV("DM_VK_FEEDBACK_AB_V85", 0) &&
+            !VKA_ENV("DM_VK_OVERLAP_AB_V86", 0) && !VKA_ENV("DM_VK_BATCH_AB_V87", 0);
+        if (auto88) every = PERIOD88;
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
         g_state = 1; g_frame = g_last_frame = frame; g_n = 0; vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
+        if (auto88) {
+            ++schedule88.attempts;
+            schedule88.last = frame;
+            current88 = (hot88_keys){0};
+            VLOG("FG-V88 probe: sample=%u frame=%llu", schedule88.attempts, (unsigned long long)frame);
+        }
         if (auto64) ++samples64;
         if (vka_diag77_active) VLOG("FG-V77 GPU sample: frame=%llu", (unsigned long long)frame);
-        g_split = auto64 ? 0 : VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;
+        g_split = (auto64 || auto88) ? 0 : VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;
         g_reset(cb, g_qp, 0, NQ);
     }
     if (g_state == 1) { g_cb = cb; mark(cb, 1, "submission", 0); }
