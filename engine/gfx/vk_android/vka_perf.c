@@ -19,6 +19,14 @@
 #include <string.h>
 #include "vka_feedback85.h"
 #include "vka_overlap86.h"
+#include "vka_batch87.h"
+static _Atomic int phase87;
+static _Atomic unsigned counts87[4];
+int vka_batch87_begin(int previous, unsigned writes) {
+    if (writes && previous >= 1 && previous <= 4)
+        atomic_fetch_add_explicit(&counts87[previous-1], writes, memory_order_relaxed);
+    return atomic_load_explicit(&phase87, memory_order_relaxed);
+}
 static _Atomic int phase86;
 static pthread_mutex_t lock86 = PTHREAD_MUTEX_INITIALIZER;
 static overlap86_stats totals86[4];
@@ -289,15 +297,18 @@ int dm_thermal_now(void) {
     }
     return atomic_load_explicit(&cached, memory_order_relaxed);
 }
-static void pace_cpu(char *b, size_t n) {   // "now/cap" MHz of each cpufreq policy
+static unsigned pace_cpu(char *b, size_t n) {
+    unsigned peak = 0;   // "now/cap" MHz of each cpufreq policy
     size_t o = 0; b[0] = 0;
     for (int k = 0; k < 16 && o < n; k++) {
         char p[96]; unsigned long cur = 0, max = 0; FILE *f;
         snprintf(p, sizeof p, "/sys/devices/system/cpu/cpufreq/policy%d/scaling_cur_freq", k); if (!(f = fopen(p, "r"))) continue; if (fscanf(f, "%lu", &cur) != 1) cur = 0; fclose(f);
         snprintf(p, sizeof p, "/sys/devices/system/cpu/cpufreq/policy%d/scaling_max_freq", k); if ((f = fopen(p, "r"))) { if (fscanf(f, "%lu", &max) != 1) max = 0; fclose(f); }
+        if (max / 1000 > peak) peak = (unsigned)(max / 1000);
         int w = snprintf(b + o, n - o, "%s%lu/%lu", o ? " " : "", cur / 1000, max / 1000); if (w < 0) break; o += (size_t)w;
     }
     if (!b[0]) snprintf(b, n, "not readable");
+    return peak;
 }
 // "now/cap" MHz of the GPU (KGSL: gpuclk and max_gpuclk in Hz, the cap lowered by thermal limits; else devfreq's cur_freq / max_freq), "not readable" where neither is.
 // With the CPU's it tells a frame held by a clock cap (Forgejo #224, #248, #264: CPU caps of 1.7-2.0 GHz on a Galaxy S25 with Qualcomm's driver while the GPU clock floor
@@ -365,6 +376,17 @@ static void pace_tick(double period_s) {
         atomic_store(&published80, 0);
     }
     // Reuse V81's balanced schedule with independent state and no GPU probes.
+    static batch87_trial trial87;
+    int run87 = trial87.ab.block < 4 && ms == 1000 && VKA_ENV("DM_VK_BATCH_AB_V87", 0) == 1 &&
+        !VKA_ENV("DM_LSFG", 0) && VKA_ENV("DM_VK_UBO_SPAN_V83", 0) == 1 &&
+        VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) && VKA_ENV("DM_VK_STAGE_HOT_V105", 0) &&
+        !VKA_ENV("DM_VK_OVERLAP_AB_V86", 0) && !VKA_ENV("DM_VK_FEEDBACK_AB_V85", 0) &&
+        !VKA_ENV("DM_VK_SWEEP_V80", 0) && !VKA_ENV("DM_VK_GROUND_AB_V81", 0) &&
+        !VKA_ENV("DM_VK_WRITE_AB_V82", 0) && !VKA_ENV("DM_VK_UBO_AB_V83", 0) && !VKA_ENV("DM_VK_RETRY_AB_V84", 0);
+    if (!run87 && trial87.ab.warm && trial87.ab.block < 4) {
+        retry84_step(&trial87.ab, 0);
+        atomic_store(&phase87, 0);
+    }
     static ground81_state queue86;
     static unsigned missing86;
     int run86 = queue86.block < 4 && ms == 1000 && VKA_ENV("DM_VK_OVERLAP_AB_V86", 0) == 1 &&
@@ -429,7 +451,7 @@ static void pace_tick(double period_s) {
     if (f > 10 && f - 10 > sampled) sampled = f - 10;
     if (now - P.t0 < (uint64_t)ms * 1000000ull) return;
     double s = (now - P.t0) / 1e9, nf = f > P.f0 ? (double)(f - P.f0) : 0;
-    char itv[96], cpus[160], gpus[48]; vkpace_intervals(&P, itv, sizeof itv); pace_cpu(cpus, sizeof cpus); pace_gpu(gpus, sizeof gpus);
+    char itv[96], cpus[160], gpus[48]; vkpace_intervals(&P, itv, sizeof itv); unsigned cap87 = pace_cpu(cpus, sizeof cpus); pace_gpu(gpus, sizeof gpus);
     int fl = -1, flr = 0; const char *fk = vka_floor_state(&fl, &flr); int wfps = 0; double hz = 0; vka_present_rates(&wfps, &hz);
     float head; int th = pace_thermal(&head);
     int pct = H.report2 && H.wd_create && H.wd_gpu && VKA_ENV("DM_VK_ADPF_GPU", 1) ? span_pct() : 0;
@@ -450,6 +472,17 @@ static void pace_tick(double period_s) {
         if (!valid && p) VLOG("FG-V80 interrupted: discard partial block %d", sweep.block + 1);
         atomic_store(&published80, advance80(&sweep, valid));
         if (sweep.block == 12) VLOG("FG-V80 complete: restored V79");
+    }
+    if (run87) {
+        int block = atomic_load(&phase87), tick = trial87.ab.tick, valid;
+        int heavy = nf >= 15 && s <= 1.5 && draws >= P.draws0 && (draws - P.draws0) / nf >= 4200;
+        unsigned count = block ? atomic_exchange(&counts87[block-1], 0) : 0;
+        int next = batch87_step(&trial87, heavy, cap87, &valid);
+        if (block || heavy) VLOG("FG-V87 batch: frame=%llu block=%d mode=%c sample=%d writes=%u cap=%u peak=%u fps=%.3f thermal=%d valid=%d",
+            (unsigned long long)f, block, block ? (retry84_enabled(block) ? 'B' : 'A') : '-',
+            block && valid && tick >= 2 ? tick-1 : 0, count, cap87, trial87.peak, nf/s, th, valid);
+        atomic_store(&phase87, next);
+        if (trial87.ab.block == 4) VLOG("FG-V87 %s: restored V83", trial87.windows >= 90 ? "timeout" : "complete");
     }
     if (run86) {
         int block = vka_overlap86_block();

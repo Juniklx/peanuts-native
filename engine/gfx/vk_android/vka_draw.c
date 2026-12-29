@@ -14,6 +14,9 @@
 #include "vka_ubo83.h"
 #include "vka_retry84.h"
 #include "vka_feedback85.h"
+#include "vka_batch87.h"
+static int block87;
+static unsigned writes87;
 static ubo83_span slots83[2][64];
 static const _Atomic uint64_t *epoch83;
 static int mode83;
@@ -179,6 +182,8 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     ss_begin77();
     vs78_begin();
     vka_feedback85_begin();
+    block87 = vka_batch87_begin(block87, writes87);
+    writes87 = 0;
     ground79_begin();
     mode82 = vka_write82_begin(mode82, total82, hits82);
     total82 = hits82 = 0;
@@ -2021,7 +2026,30 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
     unsigned matched82 = 0;
     int tbuf_gw = vka_tex_gw_tbuf_pending(0, UINT64_MAX);
     const unsigned diag = g_stage_fast ? g_stage_diag : 7u;
+    // Keep the common contiguous UBO run out of the mixed resource switch.
+    // A miss leaves i at the first unhandled resource for the original code.
+    int batch87 = retry84_enabled(block87) && epoch83 && st < 2 && g_stage_hot_v105 &&
+                  !(diag & 3u) && !mode82 && !mode83;
     for (int i = 0; i < n; i++) {
+        if (batch87 && !UB.q.n && !atomic_load_explicit(&g_nsbw, memory_order_relaxed)) {
+            int first = i;
+            while (i < n && g_w.n < VKA_DESC_MAX && r[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER &&
+                   r[i].what == VKA_R_BUF && !r[i].elem) {
+                ubo83_span *span = &slots83[st][r[i].binding & 63u];
+                uint32_t idx = g_w.n;
+                if (!ubo83_probe(span, epoch83, r[i].addr, r[i].size, V.ub_range, V.ub_align, &g_w.bi[idx])) break;
+                VkWriteDescriptorSet *out = &g_w.w[idx];
+                write82_prepare(out, r[i].binding, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1);
+                out->pBufferInfo = &g_w.bi[idx];
+                g_w.ad[idx] = r[i].addr;
+                g_w.dim[idx] = r[i].dim;
+                ++g_w.n;
+                ++i;
+            }
+            g_ubs_place += i - first;
+            writes87 += (unsigned)(i - first);
+            if (i == n) break;
+        }
         if (g_w.n == VKA_DESC_MAX) { VRED_ONCE("more than %d descriptors in one draw", (int)VKA_DESC_MAX); return 0; }   // VKA_DESC_MAX
         uint32_t k = g_w.n;
         VkWriteDescriptorSet *w = &g_w.w[k]; VkDescriptorBufferInfo *bi = &g_w.bi[k]; VkDescriptorImageInfo *ii = &g_w.ii[k];
