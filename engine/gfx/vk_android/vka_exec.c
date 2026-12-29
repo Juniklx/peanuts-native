@@ -6,6 +6,7 @@
 #include "vka.h"
 #include "vka_chunk76.h"
 #include "vka_overlap86.h"
+#include "vka_tail90.h"
 #include "vka_sweep80.h"
 static int g_pass80;
 #include "../nvn/nvn_gpu.h"
@@ -667,6 +668,7 @@ void vka_rp_sub_begin(uint64_t reserved) {   // known before texture prepare, no
     vka_barrier(g_cb);   // the host's writes to guest memory before this submission (made available by the submit), and earlier submissions' writes
     if (!cont) { uint64_t tp0 = now_ns(); vka_tex_prepare(g_cb, reserved ? reserved : vka_fence_last() + 1); g_t_prep += now_ns() - tp0;   // inline submits are serialized; their commit takes the next fence
                  vka_barrier(g_cb); }   // the re-uploads of CPU-written textures before the submission's draws read them
+    vka_tail90_frame(g_job_frame_set ? g_job_frame : g_frame);
     vka_draw_sub_begin(g_cb, k);
     { void vka_pso_pause(int on); vka_pso_pause(0); }   // the game submits: resumed (gpb_drain paused the pipeline threads)
     // 150 (was 600; with DM_VK_CHUNK_PASS 150): the GPU waits for the first part while the rest is recorded, and a game that submits frame N+1 only after frame
@@ -794,6 +796,8 @@ static inline void chunk_check(void) {
         if ((uint64_t)w * h >= (16ull << 20)) return;   // a 6400x6400 ink map costs ~400 MB to store and load on a tiler: never split it mid-pass for chunking
         // Keep the first submit, explicit unequal thresholds and profiling splits intact.
         if (g_nx && equal_limits && gs <= 0 && vka_ground_hold79(&S.d, in - (uint64_t)cp, (unsigned)cp)) return;
+        if (w == 2400 && h == 1350 && !dep && g_nx && equal_limits && gs <= 0 &&
+            !g_pass80 && g_chunk_draws == 125 && vka_tail90_hold(in - (uint64_t)cp)) return;
         if (VKA_ENV("DM_VK_PARTLOG", 0)) VLOG("part split inside a pass of %ux%u%s", w, h, dep ? " with depth" : "");
         vka_rp_end(); chunk();
     }

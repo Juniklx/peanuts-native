@@ -20,6 +20,25 @@
 #include "vka_feedback85.h"
 #include "vka_overlap86.h"
 #include "vka_batch87.h"
+#include "vka_tail90.h"
+static _Atomic int phase90;
+static pthread_mutex_t lock90 = PTHREAD_MUTEX_INITIALIZER;
+static tail90_counts total90[4];
+int vka_tail90_exchange(int previous, const tail90_counts *counts) {
+    if (previous >= 1 && previous <= 4) {
+        pthread_mutex_lock(&lock90);
+        tail90_counts *t = &total90[previous-1];
+        t->producers += counts->producers;
+        t->consumers += counts->consumers;
+        t->passes += counts->passes;
+        t->draws += counts->draws;
+        t->candidates += counts->candidates;
+        t->holds += counts->holds;
+        t->capped += counts->capped;
+        pthread_mutex_unlock(&lock90);
+    }
+    return atomic_load(&phase90);
+}
 static _Atomic int phase87;
 static _Atomic unsigned counts87[4];
 int vka_batch87_begin(int previous, unsigned writes) {
@@ -376,6 +395,20 @@ static void pace_tick(double period_s) {
         atomic_store(&published80, 0);
     }
     // Reuse V81's balanced schedule with independent state and no GPU probes.
+    static batch87_trial trial90;
+    int run90 = trial90.ab.block < 4 && ms == 1000 && VKA_ENV("DM_VK_TAIL_AB_V90", 0) == 1 &&
+        !VKA_ENV("DM_LSFG", 0) && VKA_ENV("DM_VK_CHUNK", 150) == 125 &&
+        VKA_ENV("DM_VK_CHUNK_PASS", 150) == 125 && VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0) &&
+        VKA_ENV("DM_VK_GPUPROF", 0) <= 0 && !VKA_ENV("DM_VK_GPUPROF_SPLIT", 0) &&
+        !VKA_ENV("DM_VK_DIAG_V77", 0) && !VKA_ENV("DM_VK_HOT_V88", 0) &&
+        !VKA_ENV("DM_VK_BATCH_AB_V87", 0) && !VKA_ENV("DM_VK_OVERLAP_AB_V86", 0) &&
+        !VKA_ENV("DM_VK_FEEDBACK_AB_V85", 0) && !VKA_ENV("DM_VK_SWEEP_V80", 0) &&
+        !VKA_ENV("DM_VK_GROUND_AB_V81", 0) && !VKA_ENV("DM_VK_WRITE_AB_V82", 0) &&
+        !VKA_ENV("DM_VK_UBO_AB_V83", 0) && !VKA_ENV("DM_VK_RETRY_AB_V84", 0);
+    if (!run90 && trial90.ab.warm && trial90.ab.block < 4) {
+        retry84_step(&trial90.ab, 0);
+        atomic_store(&phase90, 0);
+    }
     static batch87_trial trial87;
     int run87 = trial87.ab.block < 4 && ms == 1000 && VKA_ENV("DM_VK_BATCH_AB_V87", 0) == 1 &&
         !VKA_ENV("DM_LSFG", 0) && VKA_ENV("DM_VK_UBO_SPAN_V83", 0) == 1 &&
@@ -472,6 +505,21 @@ static void pace_tick(double period_s) {
         if (!valid && p) VLOG("FG-V80 interrupted: discard partial block %d", sweep.block + 1);
         atomic_store(&published80, advance80(&sweep, valid));
         if (sweep.block == 12) VLOG("FG-V80 complete: restored V79");
+    }
+    if (run90) {
+        int block = atomic_load(&phase90), tick = trial90.ab.tick, valid;
+        int heavy = nf >= 15 && s <= 1.5 && draws >= P.draws0 && (draws - P.draws0) / nf >= 4200;
+        pthread_mutex_lock(&lock90);
+        tail90_counts t = block ? total90[block-1] : (tail90_counts){0};
+        memset(total90, 0, sizeof total90);
+        pthread_mutex_unlock(&lock90);
+        int next = batch87_step(&trial90, heavy, cap87, &valid);
+        if (block || heavy) VLOG("FG-V90 tail: frame=%llu block=%d mode=%c sample=%d producers=%u consumers=%u passes=%u draws90=%u candidates=%u holds=%u capped=%u cap=%u peak=%u fps=%.3f thermal=%d valid=%d",
+            (unsigned long long)f, block, block ? (retry84_enabled(block) ? 'B' : 'A') : '-',
+            block && valid && tick >= 2 ? tick-1 : 0, t.producers, t.consumers, t.passes,
+            t.draws, t.candidates, t.holds, t.capped, cap87, trial90.peak, nf/s, th, valid);
+        atomic_store(&phase90, next);
+        if (trial90.ab.block == 4) VLOG("FG-V90 %s: restored V76", trial90.windows >= 90 ? "timeout" : "complete");
     }
     if (run87) {
         int block = atomic_load(&phase87), tick = trial87.ab.tick, valid;

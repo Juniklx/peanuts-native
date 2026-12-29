@@ -28,6 +28,7 @@ static int option(const char *key) {
 #define VKA_ENV(k,d) option(k)
 #define VLOG(...) ((void)dep)
 #define vka_gp_split() 0
+#define vka_tail90_hold(extra) 0
 #define vka_ground_hold79(d,extra,limit) 0
 #define vka_rp_split_ok(a,b) boundary
 #define vka_rp_open_for(a,b) open_pass

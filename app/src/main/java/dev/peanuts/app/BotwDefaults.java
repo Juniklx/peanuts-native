@@ -43,10 +43,9 @@ final class BotwDefaults {
         "DM_VK_CHUNK=125",
         "DM_VK_CHUNK_PASS=125",
         "DM_VK_CHUNK_BALANCE_V76=1",
-        // Retain direct UBO spans during sparse GPU profiling.
+        // Keep direct UBO spans active in both arms of the late pass trial.
         "DM_VK_UBO_SPAN_V83=1",
-        "DM_VK_HOT_V88=1",
-        "DM_VK_FOCUS_V89=1",
+        "DM_VK_TAIL_AB_V90=1",
         // V79 terrain scheduling experiment. Keep the V37 input checks and copies.
         "DM_VK_GROUND_BATCH_V79=1",
         // Retain the V78 fast path. Game settings still control instanced draws.

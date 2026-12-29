@@ -16,6 +16,13 @@
 #include "vka_feedback85.h"
 #include "vka_batch87.h"
 #include "vka_focus89.h"
+#include "vka_tail90.h"
+static tail90_state tail90;
+void vka_tail90_frame(uint64_t frame) {
+    if (frame == tail90.frame) return;
+    int next = vka_tail90_exchange(tail90.block, &tail90.counts);
+    tail90 = (tail90_state){.frame=frame, .block=next};
+}
 static int block87;
 static unsigned writes87;
 static ubo83_span slots83[2][64];
@@ -1081,6 +1088,14 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
 int vka_rp_is_open(void) { return R.on; }
 int vka_rp_open_for(const p_set_rt *rt, int has_rt) { return R.on && rt_same(rt, has_rt, &R.rt, R.has_rt); }
 // The open pass has a depth or stencil attachment; *w, *h: its render area (vka_exec.c chunk_check: a pass ended to split a submission is begun again with LOAD)
+static int target90(void) {
+    return R.on && R.catt[0] && !R.area_cut &&
+        tail90_target(R.full_w, R.full_h, R.ncolor, R.cf[0], R.layers, R.samples, R.df || R.sf, R.rsc);
+}
+int vka_tail90_hold(uint64_t extra) {
+    if (!tail90.block || !target90() || R.swrite || R.bar_pending || R.c_dc || R.oqsys) return 0;
+    return tail90_defer(&tail90, vka_n_rp, R.catt[0]->serial, extra);
+}
 int vka_rp_depth(uint32_t *w, uint32_t *h) { if (w) *w = R.area.extent.width; if (h) *h = R.area.extent.height; return R.on && (R.df || R.sf); }
 // The draw about to come may start a new part of the submission: no pass is open over its targets and no clear waits for them (an open pass over other targets ends at it anyway)
 int vka_rp_split_ok(const p_set_rt *rt, int has_rt) { return R.on ? !rt_same(rt, has_rt, &R.rt, R.has_rt) : PC.n ? has_rt && !rt_same(rt, has_rt, &PC.rt, 1) : 1; }
@@ -4530,6 +4545,8 @@ DRAW_STEP void draw_emit(draw_st *c) {
     if (g_fs_sub) g_sub_drawn = 1;   // (prepass_draw: its depth reached the draw)
     // The draw
     uint32_t binst = d->b.base_instance;   // bounded draw ranges
+    if (tail90.block && !mesh && sh[0] && sh[1] && target90())
+        tail90_draw(&tail90, vka_n_rp, R.cf[0], R.catt[0]->serial, sh[0]->key, sh[1]->key);
     if (vka_gp_active) {
         char kind = mesh ? 'm' : 'v';
         uint64_t geom = mesh ? sh[7]->key : sh[0] ? sh[0]->key : 0;

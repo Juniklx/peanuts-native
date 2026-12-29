@@ -51,6 +51,7 @@ static int option(const char *k) {
 #define VKA_ENV(k,d) option(k)
 #define VLOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
 #define vka_gp_split() prof
+#define vka_tail90_hold(extra) 0
 #define vka_rp_open_for(a,b) (R.on && R.rt==*(a) && (b))
 #define vka_rp_split_ok(a,b) (!vka_rp_open_for(a,b))
 static uint64_t vka_frame(void) { return frame; }
