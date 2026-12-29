@@ -6,6 +6,7 @@
 // thread), not at nvnProgramSetShaders
 #include "vka.h"
 #include "vka_memu_spv.h"
+#include "vka_read91.h"
 #include "../nvn/nvn_gpu.h"
 #include "../nvn/nvn_progsnap.h"   // BindProgram records' program copies
 #include "../nvn/dmsh_chain.h"
@@ -821,6 +822,34 @@ static int centroid_input(uint32_t **words, size_t *bytes, uint32_t loc) {
     }
     return 0;
 }
+// Inspect the final words of a selected module, after the normal device
+// fixes and retyping. Each call owns its scratch copy. No global ID cache.
+static VkResult create91(const VkShaderModuleCreateInfo *ci, VkShaderModule *mod,
+                         unsigned stage, uint64_t key, const char *path) {
+    unsigned target = stage == DMSH_VK_STAGE_FS ? read91_target(key) : 0;
+    int mode = target ? VKA_ENV("DM_VK_READ_V91", 0) : 0;
+    if ((mode != 1 && mode != 2) || !ci->codeSize || ci->codeSize % 4 || ci->codeSize > (1u<<24))
+        return vk.vkCreateShaderModule(V.dev, ci, NULL, mod);
+    size_t used;
+    read91_stats s;
+    uint32_t *out = mode == 1 ? malloc(ci->codeSize) : NULL;
+    int ok = read91_run(ci->pCode, ci->codeSize/4, out, &used, &s);
+    int apply = ok && out && s.replaced;
+    VkShaderModuleCreateInfo patched = *ci;
+    if (apply) { patched.pCode = out; patched.codeSize = used * 4; }
+    VkResult r = vk.vkCreateShaderModule(V.dev, &patched, NULL, mod);
+    int fallback = apply && r != VK_SUCCESS && r != VK_ERROR_DEVICE_LOST;
+    if (fallback) {
+        *mod = VK_NULL_HANDLE;
+        r = vk.vkCreateShaderModule(V.dev, ci, NULL, mod);
+    }
+    free(out);
+    VLOG("FG-V91 SPIRV: target=%u fs=%016llx path=%s mode=%d ok=%d words=%zu blocks=%u branches=%u samples=%u fetch=%u gather=%u reads=%u stores=%u loads=%u alu16=%u alu32=%u ext=%u decorated=%u repeated=%u exact=%u applied=%u fallback=%d result=%d",
+         target, (unsigned long long)key, path, mode, ok, ci->codeSize/4, s.blocks, s.branches,
+         s.samples, s.fetches, s.gathers, s.reads, s.stores, s.loads, s.alu16, s.alu32, s.ext,
+         s.decorated, s.repeats, s.replaced, apply && !fallback && !r ? s.replaced : 0u, fallback, (int)r);
+    return r;
+}
 static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn, uint8_t *fcomp, int variant) {
     size_t nb = 0; uint32_t *w = lib_words(L, e, m, &nb, err, errn);
     if (!w) { *why = err; return VK_NULL_HANDLE; }
@@ -830,7 +859,7 @@ static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, con
     if (fcomp && vka_spv_fout_comps(w, nb / 4, fcomp)) memset(fcomp, 0xf, 8);   // a pixel shader's output components (the colour write mask: vka_draw.c)
     prep_words(e, key, &w, &nb);
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nb, .pCode = w};
-    VkShaderModule mod = VK_NULL_HANDLE; VkResult r = vk.vkCreateShaderModule(V.dev, &ci, NULL, &mod);
+    VkShaderModule mod = VK_NULL_HANDLE; VkResult r = create91(&ci, &mod, e->stage, key, "module");
     free(w);
     if (r) { snprintf(err, errn, "vkCreateShaderModule %d (variant %u of %016llx)", r, m->variant, (unsigned long long)key); *why = err; return VK_NULL_HANDLE; }
     return mod;
@@ -1022,7 +1051,7 @@ VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t sm
     if (w) prep_words(s->e, s->key, &w, &nb);
     size_t on = 0; uint32_t *o = w ? vka_spv_fout_retype(w, nb / 4, umask, smask, &on, err, sizeof err) : NULL;
     if (o) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
-             VkResult r = vk.vkCreateShaderModule(V.dev, &ci, NULL, &mod); if (r) { snprintf(err, sizeof err, "vkCreateShaderModule %d", r); mod = VK_NULL_HANDLE; } else own = 1; }
+             VkResult r = create91(&ci, &mod, s->e->stage, s->key, "output"); if (r) { snprintf(err, sizeof err, "vkCreateShaderModule %d", r); mod = VK_NULL_HANDLE; } else own = 1; }
     free(w); free(o);
     if (!mod) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: outputs %#x (uint) / %#x (int) not retyped for their integer targets: %s; the base module, whose float outputs those targets do not take", (unsigned long long)s->key, umask, smask, err);
                 mod = vka_shader_module(s, DMSH_VK_MOD_BASE); }
@@ -1112,7 +1141,7 @@ VkShaderModule vka_shader_tex_module(vka_shader *s, const vka_texmod_key *key) {
     if (w && k.frz >= 0) { o = vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)k.frz, &on); if (o) { free(w); w = o; nb = on * 4; } }
     o = w ? vka_spv_img_retype(w, nb / 4, (uint32_t)vka_shader_tex_range(s) * DMSH_VK_STAGE_BINDINGS, k.tex_u, k.tex_s, &on, err, sizeof err) : NULL;
     if (o) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
-             VkResult r = vk.vkCreateShaderModule(V.dev, &ci, NULL, &mod); if (r) { snprintf(err, sizeof err, "vkCreateShaderModule %d", r); mod = VK_NULL_HANDLE; } }
+             VkResult r = create91(&ci, &mod, s->e->stage, s->key, "texture"); if (r) { snprintf(err, sizeof err, "vkCreateShaderModule %d", r); mod = VK_NULL_HANDLE; } }
     free(w); free(o);
     { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 32) {
         if (mod) VLOG("%s shader %016llx: textures at bindings %#llx (uint) / %#llx (int) of its range retyped for the integer texture views bound there (variant %d; their bits read as they are)",
