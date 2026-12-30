@@ -1276,6 +1276,53 @@ static void csa_free(void *arg) {
     if (e->m.dm) vka_imem_free(&e->m);
     free(e);
 }
+// Test the RADV image usage hypothesis from mamcjr/BOTWRecompAndroid
+// PR 751 on our color copies. Never render into these images. Restrict
+// the view to sampling so swizzled views retain their original contract.
+static csa_res *snapshot94(unsigned slot, uint32_t w, uint32_t h, VkFormat fmt, VkComponentMapping map) {
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+        .format = fmt, .extent = {w,h,1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+    int enabled = slot < 6 && VKA_ENV("DM_VK_SNAPSHOT_COLOR_V94", 0) == 1;
+    int color = 0, fallback = 0;
+    VkResult check = VK_SUCCESS;
+    if (enabled && V.driver_id == VK_DRIVER_ID_MESA_RADV && V.props.vendorID == 0x144d &&
+        (uint64_t)w*h > 512u*512u && (feats(fmt) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
+        VkImageFormatProperties caps = {0};
+        check = vk.vkGetPhysicalDeviceImageFormatProperties(V.pd, fmt, ci.imageType, ci.tiling,
+            ci.usage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, ci.flags, &caps);
+        if (check == VK_ERROR_DEVICE_LOST) return NULL;
+        color = !check && caps.maxExtent.width >= w && caps.maxExtent.height >= h && caps.maxExtent.depth &&
+                caps.maxMipLevels && caps.maxArrayLayers && (caps.sampleCounts & ci.samples);
+    }
+    for (;;) {
+        csa_res *n = calloc(1, sizeof *n);
+        if (!n) return NULL;
+        VkImageCreateInfo request = ci;
+        if (color) request.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        VkResult r = vk.vkCreateImage(V.dev, &request, NULL, &n->img);
+        if (r) n->img = VK_NULL_HANDLE;
+        VkMemoryRequirements mr = {0};
+        if (!r) vk.vkGetImageMemoryRequirements(V.dev, n->img, &mr);
+        uint32_t mt = !r ? vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0) : UINT32_MAX;
+        if (!r && mt == UINT32_MAX) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        if (!r) r = vka_imem_bind(n->img, mt, &mr, &n->m);
+        VkImageViewUsageCreateInfo vu = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = VK_IMAGE_USAGE_SAMPLED_BIT};
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .pNext = color ? &vu : NULL,
+            .image = n->img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fmt, .components = map,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+        if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, &n->view);
+        if (enabled) VLOG("FG-V94 snapshot: slot=%u size=%ux%u fmt=%u vendor=%#x driver=%d check=%d color=%d fallback=%d result=%d bytes=%llu",
+            slot, w, h, (unsigned)fmt, V.props.vendorID, V.driver_id, (int)check, color, fallback, (int)r, (unsigned long long)mr.size);
+        if (!r) return n;
+        n->view = VK_NULL_HANDLE;
+        csa_free(n);
+        if (!color || (r != VK_ERROR_FORMAT_NOT_SUPPORTED && r != VK_ERROR_OUT_OF_HOST_MEMORY &&
+                       r != VK_ERROR_OUT_OF_DEVICE_MEMORY)) return NULL;
+        color = 0;
+        fallback = 1;
+    }
+}
 // FG-V36. Slots 0-2 for the shrine, 3-5 for FG-V37 terrain.
 // Keep one image per binding. Retire resized images like the compute alias cache.
 typedef struct {
@@ -1327,22 +1374,8 @@ VkImageView vka_shrine36_copy(int id, unsigned slot, VkCommandBuffer cb, VkForma
              (unsigned long long)w * h * 4);
     shrine36_slot *s = &g_shrine36_slots[slot];
     if (!s->res || s->w != w || s->h != h || s->fmt != fmt || memcmp(&map, &s->map, sizeof map)) {
-        csa_res *n = calloc(1, sizeof *n);
+        csa_res *n = snapshot94(slot, w, h, fmt, map);
         if (!n) return VK_NULL_HANDLE;
-        VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-            .format = fmt, .extent = {w,h,1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
-            .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
-        VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &n->img);
-        VkMemoryRequirements mr = {0};
-        if (!r) vk.vkGetImageMemoryRequirements(V.dev, n->img, &mr);
-        uint32_t mt = !r ? vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0) : UINT32_MAX;
-        if (!r && mt == UINT32_MAX) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-        if (!r) r = vka_imem_bind(n->img, mt, &mr, &n->m);
-        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = n->img,
-            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fmt, .components = map,
-            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
-        if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, &n->view);
-        if (r) { csa_free(n); return VK_NULL_HANDLE; }
         vka_img_barrier(cb, n->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         if (s->res) vka_after(vka_fence_last()+1, csa_free, s->res);
         *s = (shrine36_slot){n,w,h,fmt,map};
