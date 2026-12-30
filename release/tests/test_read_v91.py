@@ -30,7 +30,7 @@ static VkResult mock(VkDevice dev, const VkShaderModuleCreateInfo *ci,
 }
 static struct { PFN_vkCreateShaderModule vkCreateShaderModule; } vk={mock};
 """
-code += shader[shader.index('static VkResult create91('):shader.index('static VkShaderModule spv_module(')]
+code += shader[shader.index('static VkResult create91('):shader.index('static VkResult create92(')]
 code += r"""
 int main(int argc,char **argv) {
     assert(argc==4);
