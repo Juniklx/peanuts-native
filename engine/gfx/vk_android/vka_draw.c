@@ -1548,9 +1548,32 @@ typedef struct { VkBuffer buf; VkDeviceSize off; } c0_at;
 static struct { int valid; vka_span s; uint64_t k[3]; uint8_t b[DMSH_DRV_SIZE]; } g_dm[VKA_NSTAGE][3];   // k: what the bytes were filled from (drv_key)
 static struct { int valid; vka_gmem_gen_t gen; vka_span s; } g_gm;   // segment + sparse pair gen
 static struct { int valid; uint32_t ref; vka_span s; } g_sm_ref;   // the support buffer with the alpha test's reference (stage_writes)
-static struct { int valid, alpha; uint32_t ref; float rs0, v; vka_span s; } g_sm_rs;   // the support buffer with the resolution scale in it (rs_support), kept as g_sm_ref is
+// The support template is immutable. Keep the last binding and seven
+// displaced variants, all owned by the recording thread for one submission.
+typedef struct { int valid, alpha; uint32_t ref; float rs0, v; vka_span s; } rs_entry93;
+static rs_entry93 g_sm_rs, older93[7];
+static unsigned count93, next93, same93, rescued93, copies93, subs93;
+static int reuse93;
+
+static void rs_begin93(int enabled) {
+    g_sm_rs.valid = 0;
+    count93 = next93 = 0;
+    if (reuse93 && (subs93 >= 120 || !enabled)) {
+        VLOG("FG-V93 support: frame=%llu submissions=%u same=%u rescued=%u copies=%u bytes_saved=%llu",
+             (unsigned long long)vka_frame(), subs93, same93, rescued93, copies93,
+             (unsigned long long)rescued93 * VKA_SUPPORT_SIZE);
+        subs93 = same93 = rescued93 = copies93 = 0;
+    }
+    reuse93 = enabled;
+    if (enabled) ++subs93;
+}
+static inline int rs_match93(const rs_entry93 *e, int alpha, uint32_t ref, float rs0, float v) {
+    return e->valid && e->alpha == alpha && e->ref == ref && e->rs0 == rs0 && e->v == v;
+}
 static int g_drv_memo = 1, g_drv_stamp = 1; static uint64_t g_dm_hit, g_dm_miss, g_dm_stamp;
-static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_sm_rs.valid = 0; /* g_sm_rs */ g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1); }
+static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1);
+    rs_begin93(g_drv_memo && VKA_ENV("DM_VK_SUPPORT_V93", 0) == 1);
+}
 // What a graphics stage's segment is filled from (vka_bind.c vka_drv_fill), as stamps and values: c0 from the stage's storage buffers, the base instance and the sample
 // count; c2 from the stage's raw texture, sampler and image handles; the push bank from the pushed constants. The same
 // key as the memo's: the same bytes, so the draw binds the memo's span without filling the segment and comparing it (DM_VK_DRV_STAMP, live from the next submission,
@@ -1952,11 +1975,32 @@ static int rs_support(const vka_dstate *d, int st, const vka_shader *sh, VkDescr
     if (rs0 == 1.0f && !v) return 0;
     int alpha = st == 1 && (sh->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS; uint32_t ref = 0;
     if (alpha) memcpy(&ref, &d->alpha_ref, 4);   // word 0: the alpha test's reference, as below
-    if (g_drv_memo && g_sm_rs.valid && g_sm_rs.alpha == alpha && g_sm_rs.ref == ref && g_sm_rs.rs0 == rs0 && g_sm_rs.v == v) { *bi = (VkDescriptorBufferInfo){g_sm_rs.s.buf, g_sm_rs.s.off, VKA_SUPPORT_SIZE}; return 1; }
+    if (g_drv_memo && rs_match93(&g_sm_rs, alpha, ref, rs0, v)) {
+        if (reuse93) ++same93;
+        *bi = (VkDescriptorBufferInfo){g_sm_rs.s.buf, g_sm_rs.s.off, VKA_SUPPORT_SIZE};
+        return 1;
+    }
+    for (unsigned i = 0; i < count93; ++i) {
+        if (!rs_match93(&older93[i], alpha, ref, rs0, v)) continue;
+        rs_entry93 hit = older93[i];
+        older93[i] = g_sm_rs;
+        g_sm_rs = hit;
+        ++rescued93;
+        *bi = (VkDescriptorBufferInfo){hit.s.buf, hit.s.off, VKA_SUPPORT_SIZE};
+        return 1;
+    }
     vka_span s; if (!vka_scratch(VKA_SUPPORT_SIZE, V.ub_align, &s)) return 0;
     memcpy(s.ptr, g_support.ptr, VKA_SUPPORT_SIZE); if (alpha) memcpy(s.ptr, &ref, 4);
     memcpy(s.ptr + 192, &rs0, 4);
     if (v != 0) for (int i = 1; i < 73; i++) memcpy(s.ptr + 192 + 16 * i, &v, 4);
+    if (reuse93) {
+        ++copies93;
+        if (g_sm_rs.valid) {
+            older93[next93] = g_sm_rs;
+            next93 = (next93 + 1) % 7;
+            if (count93 < 7) ++count93;
+        }
+    }
     g_sm_rs.valid = 1; g_sm_rs.alpha = alpha; g_sm_rs.ref = ref; g_sm_rs.rs0 = rs0; g_sm_rs.v = v; g_sm_rs.s = s;
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, VKA_SUPPORT_SIZE};
     return 1;

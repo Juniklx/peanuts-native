@@ -13,6 +13,8 @@ typedef struct {
 } rgb92_id;
 typedef struct {
     unsigned outputs, stores, roots, shared, stops, add, mul, fma, marked;
+    const char *reason;
+    unsigned opcode, operand, length, refs;
 } rgb92_stats;
 
 static inline void rgb92_walk(const uint32_t *w, rgb92_id *ids, uint32_t bound,
@@ -49,14 +51,14 @@ static inline void rgb92_walk(const uint32_t *w, rgb92_id *ids, uint32_t bound,
 // Return an owned SPIR-V copy, or NULL for an unchanged module. The driver
 // may retain FP32. No new capability, type, interface or descriptor is needed.
 static inline uint32_t *rgb92_patch(const uint32_t *w, size_t n, size_t *used, rgb92_stats *s) {
-    *s=(rgb92_stats){0};
+    *s=(rgb92_stats){.reason="invalid_module"};
     *used=n;
     if (!w || n<5 || n>(1u<<22) || w[0]!=0x07230203 || !w[3] || w[3]>(1u<<20)) return NULL;
     uint32_t bound=w[3], glsl=0, color=0;
     size_t insert=0, body=0;
     rgb92_id *ids=calloc(bound,sizeof *ids);
     uint32_t *out=NULL;
-    if (!ids) return NULL;
+    if (!ids) { s->reason="allocation"; return NULL; }
     for (size_t i=5;i<n;) {
         const uint32_t *p=w+i;
         unsigned op=p[0]&65535, len=p[0]>>16;
@@ -80,7 +82,7 @@ static inline uint32_t *rgb92_patch(const uint32_t *w, size_t n, size_t *used, r
         if (op==43 && len==4 && p[2]<bound && p[3]<=3) ids[p[2]].index=(unsigned char)(p[3]+1);
         if (op==59 && len==4 && p[3]==3 && p[1]<bound && p[2]<bound &&
             ids[p[2]].location && !ids[p[2]].blocked && ids[p[1]].ptr) {
-            if (color) goto done;
+            if (color) { s->reason="multiple_outputs"; goto done; }
             color=p[2]; ids[color].output=ids[p[1]].ptr; ++s->outputs;
         }
         if (op==54 && !body) body=i;
@@ -91,7 +93,9 @@ static inline uint32_t *rgb92_patch(const uint32_t *w, size_t n, size_t *used, r
         }
         i+=len;
     }
-    if (!body || !color || !insert || insert>=body) goto done;
+    if (!body || !insert || insert>=body) { s->reason="no_location_zero"; goto done; }
+    if (!color) { s->reason="no_eligible_output"; goto done; }
+    s->reason="no_store";
     // Refuse reads, pointer escapes, dynamic indexing and unusual stores.
     // Only direct stores and single-use constant component pointers qualify.
     for (size_t i=body;i<n;i+=w[i]>>16) {
@@ -102,14 +106,24 @@ static inline uint32_t *rgb92_patch(const uint32_t *w, size_t n, size_t *used, r
             if ((op==65 || op==66) && j==3 && len==5 && p[2]<bound && p[4]<bound &&
                 ids[p[2]].refs==2 && ids[p[4]].index && ids[p[4]].index<=ids[color].output)
                 ids[p[2]].output=ids[p[4]].index;
-            else goto done;
+            else {
+                s->reason=op==61 ? "output_read" : op==62 ? "store_shape" :
+                    (op==65 || op==66) ? "component_access" : "output_operand";
+                s->opcode=op; s->operand=j; s->length=len;
+                if ((op==65 || op==66) && len>2 && p[2]<bound) s->refs=ids[p[2]].refs;
+                goto done;
+            }
         }
     }
     for (size_t i=body;i<n;i+=w[i]>>16) {
         const uint32_t *p=w+i;
         unsigned op=p[0]&65535, len=p[0]>>16;
         for (unsigned j=1;j<len;++j) if (p[j]<bound && p[j]!=color && ids[p[j]].output &&
-            !((j==2 && (op==65 || op==66)) || (j==1 && op==62 && len==3))) goto done;
+            !((j==2 && (op==65 || op==66)) || (j==1 && op==62 && len==3))) {
+            s->reason="component_operand"; s->opcode=op; s->operand=j; s->length=len;
+            s->refs=ids[p[j]].refs;
+            goto done;
+        }
         if (op!=62 || len!=3 || p[1]>=bound || !ids[p[1]].output || p[2]>=bound) continue;
         ++s->stores;
         if (ids[p[1]].output<=3) {
@@ -126,9 +140,11 @@ static inline uint32_t *rgb92_patch(const uint32_t *w, size_t n, size_t *used, r
             }
         }
     }
+    if (s->stores) s->reason=s->roots ? "no_arithmetic" : "no_rgb_root";
     if (s->marked) {
         out=malloc((n+3*s->marked)*sizeof *out);
-        if (!out) goto done;
+        if (!out) { s->reason="allocation"; goto done; }
+        s->reason="eligible";
         memcpy(out,w,insert*sizeof *out);
         size_t pos=insert;
         for (uint32_t id=1;id<bound;++id) if (ids[id].mark) {

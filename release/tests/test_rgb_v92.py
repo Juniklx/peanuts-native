@@ -43,6 +43,9 @@ int main(int argc,char **argv) {
     rgb92_stats stats; size_t used;
     unsigned expected=(unsigned)atoi(argv[3]);
     uint32_t *o=rgb92_patch(w,n,&used,&stats);
+    assert(stats.reason);
+    if(expected) assert(!strcmp(stats.reason,"eligible"));
+    if(stats.opcode==61) assert(!strcmp(stats.reason,"output_read") && stats.operand==3);
     assert(!!o==!!expected && used==n+3*expected);
     f=fopen(argv[2],"wb"); assert(f && fwrite(o?o:w,4,used,f)==used); fclose(f);
     free(o);
