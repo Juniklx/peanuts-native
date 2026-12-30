@@ -1,0 +1,127 @@
+"""Compare both UBO paths using the production shadow queue and a mock placement."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[2]
+vk = root/"engine/gfx/vk_android"
+draw = (vk/"vka_draw.c").read_text()
+code = r"""
+#include <assert.h>
+#include <vulkan/vulkan_core.h>
+#include "vka_ub_defer.h"
+#include "vka_ubo83.h"
+typedef struct { VkBuffer buf; uint64_t off; uint8_t *ptr; } vka_span;
+typedef struct { uint64_t addr,size; unsigned binding,elem; } range;
+static struct { vka_ub_q q; vka_span m_span[VKA_UBM_N]; } UB;
+static struct { unsigned ub_range,ub_align,null_desc; } V={65536,256,1};
+static vka_span g_zero;
+static uint8_t arena[128][256];
+static unsigned used,queries,change,fail;
+static uint64_t other,g_ubs_memo,g_ubs_inc,g_ubs_n,g_ubs_copy,g_ubs_place;
+static int shortcut96,mode83;
+static unsigned total83,hits83,fills83;
+static struct { uint64_t shortcut,copied,large,cb3_match; } buffers96;
+static _Atomic uint64_t generation=1;
+static const _Atomic uint64_t *epoch83=&generation;
+static ubo83_span slots83[2][64];
+#define VKA_ENV(k,d) (d)
+#define vka_tex_gw_other() other
+#define ubs_note(sz) (++g_ubs_n)
+#define ub_apply(a,out,n) vka_ub_apply(&UB.q,a,out,n)
+#define cpu_read(a,out,n) 0
+int vka_ubo83_fill(ubo83_span *s,uint64_t a,uint64_t gen) {
+    if(a!=4096) return 0;
+    *s=(ubo83_span){gen,4096,4352,0,(VkBuffer)1};
+    return 1;
+}
+static int ub_overlaps(uint64_t a,uint64_t n) {
+    if(change) { ++generation; change=0; }
+    return vka_ub_overlaps(&UB.q,a,n);
+}
+static int vka_scratch(uint64_t n,unsigned align,vka_span *s) {
+    assert(used<128 && n==256 && align==256);
+    if(fail) return 0;
+    *s=(vka_span){(VkBuffer)2,used*256u,arena[used]}; ++used;
+    return 1;
+}
+static int vka_tex_gw_read(uint64_t a,uint64_t n,void *out) {
+    memset(out,other,n); ub_apply(a,out,n); return 1;
+}
+"""
+code += draw[draw.index('static int shadow96('):draw.index('// A uniform buffer: bound in place')]
+code += r"""
+static int ubo_desc(uint64_t a,uint64_t n,VkDescriptorBufferInfo *bi) {
+    ++queries; assert(ub_overlaps(a,n));
+    return shadow96(a,n,bi);
+}
+static VkDescriptorBufferInfo bind(int st) {
+    unsigned i=0;
+    range r[]={{4096,256,0,0}};
+    struct state { struct { range ubo[1][1]; } b; } state={0}, *d=&state;
+    d->b.ubo[0][0]=r[0];
+    VkDescriptorBufferInfo out={0},*bi=&out;
+"""
+a=draw.index("            int direct83 = 0;")
+code += draw[a:draw.index("            w->pBufferInfo = bi;",a)]
+code += r"""
+    return out;
+}
+#include <stdio.h>
+#define DMSH_VK_BF_RW 1
+static char note[300];
+#define VLOG(...) snprintf(note,sizeof note,__VA_ARGS__)
+static uint64_t vka_addr_run(uint64_t addr,uint64_t n,VkBuffer *b,VkDeviceSize *off) {
+    if(addr==4096) { assert(n==1872); return 1536; }
+    assert(addr==5632 && n==336); return n;
+}
+static uint64_t nvn_sparse_run(uint64_t addr,uint64_t size,uint64_t *p) {
+    assert(addr==4096 && size==1872);
+    return 0;
+}
+static void probe(uint64_t addr) {
+    int i=0,st=5;
+    struct { uint64_t addr,size; unsigned binding,flags; } r[]={{addr,1872,15,1}};
+    VkDescriptorBufferInfo original={(VkBuffer)1,64,1536},*bi=&original;
+"""
+a=draw.index("                    if (shortcut96 && r[i].addr <=")
+code += draw[a:draw.index('                    VRED("shader',a)]
+code += r"""
+    assert(bi->range==1536 && bi->offset==64 && bi->buffer==(VkBuffer)1);
+}
+int main(void) {
+    shortcut96=0; probe(4096); assert(!note[0]);
+    shortcut96=1; probe(UINT64_MAX-100); assert(!note[0]);
+    probe(4096); assert(strstr(note,"writable=1 requested=1872 bound=1536 direct=1536 tail_direct=336 virtual_run=0"));
+    uint8_t expected[256];
+    for(int mode=0;mode<=1;mode++) {
+        shortcut96=mode; other=0; used=queries=0;
+        vka_ub_reset(&UB.q);
+        memset(expected,0,256);
+        for(unsigned j=0;j<64;j++) {
+            uint8_t value=(uint8_t)(j+1);
+            assert(vka_ub_defer(&UB.q,4096+j,1,&value,NULL));
+            expected[j]=value;
+            VkDescriptorBufferInfo a=bind(0),b=bind(0);
+            assert(a.buffer==(VkBuffer)2 && a.range==256 && b.offset==a.offset && b.buffer==a.buffer);
+            assert(!memcmp(expected,arena[a.offset/256],256));
+        }
+        assert(queries==(mode?0:128) && used==64);
+        if(mode) {
+            assert(buffers96.shortcut==128 && buffers96.cb3_match==64*256 && buffers96.copied==64*256);
+            change=1; bind(0); assert(queries==1);
+            ++other; assert(bind(1).buffer==(VkBuffer)2 && used==65);
+            assert(arena[64][255]==1 && buffers96.cb3_match==64*256);
+            fail=1; ++other; assert(!bind(0).buffer && buffers96.copied==65*256);
+        }
+    }
+    vka_ub_free(&UB.q);
+}
+"""
+assert 'FG-V96 short:' in draw
+with tempfile.TemporaryDirectory() as tmp:
+    for flags in (["-O2"], ["-O1","-no-pie","-fsanitize=address,undefined","-fno-sanitize-recover=all"]):
+        exe = Path(tmp)/"shadow"
+        subprocess.run(["cc","-std=c11","-Wall","-Werror",*flags,"-I",root/"third_party/vulkan-headers/include",
+                        "-I",vk,"-x","c","-","-o",exe],input=code,text=True,check=True)
+        subprocess.run([exe],check=True)

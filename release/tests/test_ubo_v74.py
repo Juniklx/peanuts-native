@@ -31,7 +31,7 @@ code += perf[perf.index("static _Atomic int phase83;"):perf.index("// Only publi
 code += r"""
 static ubo83_span slots83[2][64];
 static const _Atomic uint64_t *epoch83;
-static int mode83, overlap;
+static int mode83, overlap, shortcut96, selected96;
 static unsigned total83, hits83, fills83, g_ubs_place;
 static struct { struct { int n; } q; } UB;
 static struct { unsigned ub_range, ub_align; } V={65536,256};
@@ -40,8 +40,8 @@ static int fast(int st,uint64_t addr,uint64_t size,unsigned binding,unsigned ele
     struct { uint64_t addr,size; unsigned binding,elem; } r[]={{addr,size,binding,elem}};
     unsigned i=0;
 """
-code += draw[draw.index("            int direct83 = 0;"):draw.index("            if (!direct83 && !ubo_desc")]
-code += "    return direct83;\n}\n"
+code += draw[draw.index("            int direct83 = 0;"):draw.index("            if (!direct83) {",draw.index("            int direct83 = 0;"))]
+code += "    selected96=shadow_hit96; return direct83;\n}\n"
 # The reference is independent of the cache index. The second range models
 # a virtual mapping, which the segment probe may never translate directly.
 code += r"""
@@ -99,6 +99,14 @@ int main(void) {
     UB.q.n=overlap=1;
     assert(!fast(0,0x3200,256,0,0,&bi));
     assert(fast(0,0x3100,256,0,0,&bi)==1);
+    assert(!selected96);
+    shortcut96=1;
+    assert(!fast(0,0x3200,256,0,0,&bi) && !selected96);
+    mode83=0;
+    assert(!fast(0,0x3200,256,0,0,&bi) && selected96);
+    assert(!fast(0,0x3200,65536,0,0,&bi) && !selected96);
+    assert(!fast(0,0x3201,256,0,0,&bi) && !selected96);
+    shortcut96=0; mode83=2;
     UB.q.n=0;
     assert(!fast(5,0x3100,256,0,0,&bi) && !fast(0,0x3100,256,0,1,&bi));
     assert(!fast(0,0x3100,0,0,0,&bi) && !fast(0,0x3100,UINT64_MAX,0,0,&bi));

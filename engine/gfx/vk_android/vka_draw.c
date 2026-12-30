@@ -63,7 +63,10 @@ static void fbl_pass_begin(void);   // feedback loops (below, beside DY)
 static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_filter = 1, g_pass_keep = 1, g_vb_filter = 1;   // g_prof: this draw is timed (vka_draw)
 // FG-V21: restore legacy draw hot-path gates without reverting modern resource resolution.
 static int g_stage_fast, g_stage_hot_v105, g_draw_env_snapshot;
-static int g_ubo_direct74, g_image_walk75;
+static int g_ubo_direct74, g_image_walk75, shortcut96;
+static struct {
+    uint64_t shortcut, copied, cb3_match, large, short_sb, writable;
+} buffers96;
 static uint64_t g_ubo_hits74, g_ubo_misses74;
 static int g_img_trace24;
 // FG-V23: replay thread only. Set 1 and the optional set 2 have independent
@@ -175,6 +178,7 @@ static VkDescriptorPool g_dp[NSLOT][MAXPOOLS]; static int g_ndp[NSLOT], g_cur_dp
 void vka_dyn_invalidate(void);
 static void ds_forget(void);   // (below)
 static void drv_memo_reset(void);
+static void ubs_tick(void);
 static void rp_miss_reset(void);   // g_miss_n, below: a submission's draws start the render-area miss count again
 static void tbc_reset(void);   // (below)
 static int g_tbs_on; static uint64_t g_tbs_sub = 1;   // static texel buffers (tbuf_static): DM_VK_TBUF_STATIC as this submission read it, and the submissions recorded with it on
@@ -198,6 +202,8 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_inst_stats76 = VKA_ENV("DM_VK_CHUNK_BALANCE_V76", 0) != 0;
     g_image_walk75 = VKA_ENV("DM_VK_IMAGE_WALK_V75", 0) != 0;
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
+    shortcut96 = VKA_ENV("DM_VK_UB_SHADOW_V96", 0) == 1;
+    if (shortcut96) ubs_tick();   // Sample once per submission, not per draw.
     mode83 = vka_ubo83_begin(mode83, total83, hits83, fills83);
     total83 = hits83 = fills83 = 0;
     // Outside the V83 comparison, reuse the same path without publishing trial counters.
@@ -1277,7 +1283,31 @@ static void ubs_tick(void) {
     VLOG("ub stats (DM_VK_UB_STATS, a frame over %.0f frames): shadows %.0f, %.2f MB (<=256 B %.0f, <=1 KiB %.0f, <=4 KiB %.0f, <=16 KiB %.0f, <=64 KiB %.0f, more %.0f), memo reuses %.0f, built from the previous shadow %.0f, hazard checks skipped %.0f; in place %.0f, copies %.0f; overlay calls %.0f, entries scanned %.0f",
          nf, g_ubs_n / nf, g_ubs_bytes / nf / 1e6, g_ubs_b[0] / nf, g_ubs_b[1] / nf, g_ubs_b[2] / nf, g_ubs_b[3] / nf, g_ubs_b[4] / nf, g_ubs_b[5] / nf, g_ubs_memo / nf, g_ubs_inc / nf, g_ubs_hz_skip / nf, g_ubs_place / nf, g_ubs_copy / nf,
          g_ubs_ov_calls / nf, g_ubs_ov_scan / nf);
+    if (shortcut96) VLOG("FG-V96 buffers: frame=%llu frames=%.0f shortcut=%llu hot_copy_bytes=%llu vs_slot0_match_bytes=%llu large_copy_bytes=%llu short_ssbo=%llu writable=%llu",
+        (unsigned long long)f, nf, (unsigned long long)buffers96.shortcut, (unsigned long long)buffers96.copied,
+        (unsigned long long)buffers96.cb3_match, (unsigned long long)buffers96.large,
+        (unsigned long long)buffers96.short_sb, (unsigned long long)buffers96.writable);
+    memset(&buffers96, 0, sizeof buffers96);
     g_ubs_n = g_ubs_bytes = g_ubs_memo = g_ubs_place = g_ubs_copy = g_ubs_ov_calls = g_ubs_ov_scan = g_ubs_inc = g_ubs_hz_skip = 0; memset(g_ubs_b, 0, sizeof g_ubs_b); t0 = now; f0 = f;
+}
+// Shared by the ordinary resolver and a verified full V83 span. The
+// deferred-write queue, ordering and shadow lifetime are identical.
+static int shadow96(uint64_t addr, uint64_t sz, VkDescriptorBufferInfo *bi) {
+    // a shadow made earlier in this pass is reused while no update since touched its range and no other write was recorded (vka_ub_defer.h memo)
+    uint64_t oth = vka_tex_gw_other();
+    UB.q.m_hash = VKA_ENV("DM_VK_UBM_HASH", 1);   // (live: a slot made either way is checked whole by its key)
+    int mi = vka_ub_memo_find(&UB.q, addr, sz, oth);
+    if (mi >= 0) { g_ubs_memo++; *bi = (VkDescriptorBufferInfo){UB.m_span[mi].buf, UB.m_span[mi].off, sz}; return 1; }
+    ubs_note(sz);   // DM_VK_UB_STATS
+    vka_span s; if (!vka_scratch(sz, V.ub_align, &s)) return 0;
+    // DM_VK_UB_INC (live, default 1): from the newest clean shadow of the same range in this pass, with the queue's updates over it (vka_ub_memo_prev), instead of
+    // guest memory with every pending write over it applied in order (vka_tex_gw_read walks the whole pending list: Batman: Arkham Asylum, 2,500 shadows a frame over
+    // a list of 130-300 entries, about a third of the replay's frame on the Retroid, 2026-12-03)
+    int pi = VKA_ENV("DM_VK_UB_INC", 1) ? vka_ub_memo_prev(&UB.q, addr, sz, oth) : -1, clean;
+    if (pi >= 0) { memcpy(s.ptr, UB.m_span[pi].ptr, (size_t)sz); ub_apply(addr, s.ptr, (size_t)sz); clean = 1; g_ubs_inc++; }
+    else { clean = vka_tex_gw_read(addr, sz, s.ptr); if (!clean && !cpu_read(addr, s.ptr, (size_t)sz)) memset(s.ptr, 0, (size_t)sz); }
+    mi = vka_ub_memo_put(&UB.q, addr, sz, oth); UB.m_span[mi] = s; UB.q.m[mi].clean = clean;
+    *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz}; return 1;
 }
 // A uniform buffer: bound in place when Vulkan's offset alignment allows (and no inline update is deferred over it in the open pass), else a scratch copy
 static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
@@ -1292,21 +1322,7 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     // Even a direct hit must respect deferred updates and the alignment rules below.
     if (UB.q.n && ub_overlaps(addr, run ? run : size)) {
         uint64_t sz = run && run < size ? run : size;
-        // a shadow made earlier in this pass is reused while no update since touched its range and no other write was recorded (vka_ub_defer.h memo)
-        uint64_t oth = vka_tex_gw_other();
-        UB.q.m_hash = VKA_ENV("DM_VK_UBM_HASH", 1);   // (live: a slot made either way is checked whole by its key)
-        int mi = vka_ub_memo_find(&UB.q, addr, sz, oth);
-        if (mi >= 0) { g_ubs_memo++; *bi = (VkDescriptorBufferInfo){UB.m_span[mi].buf, UB.m_span[mi].off, sz}; return 1; }
-        ubs_note(sz);   // DM_VK_UB_STATS
-        vka_span s; if (!vka_scratch(sz, V.ub_align, &s)) return 0;
-        // DM_VK_UB_INC (live, default 1): from the newest clean shadow of the same range in this pass, with the queue's updates over it (vka_ub_memo_prev), instead of
-        // guest memory with every pending write over it applied in order (vka_tex_gw_read walks the whole pending list: Batman: Arkham Asylum, 2,500 shadows a frame over
-        // a list of 130-300 entries, about a third of the replay's frame on the Retroid, 2026-12-03)
-        int pi = VKA_ENV("DM_VK_UB_INC", 1) ? vka_ub_memo_prev(&UB.q, addr, sz, oth) : -1, clean;
-        if (pi >= 0) { memcpy(s.ptr, UB.m_span[pi].ptr, (size_t)sz); ub_apply(addr, s.ptr, (size_t)sz); clean = 1; g_ubs_inc++; }
-        else { clean = vka_tex_gw_read(addr, sz, s.ptr); if (!clean && !cpu_read(addr, s.ptr, (size_t)sz)) memset(s.ptr, 0, (size_t)sz); }
-        mi = vka_ub_memo_put(&UB.q, addr, sz, oth); UB.m_span[mi] = s; UB.q.m[mi].clean = clean;
-        *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz}; return 1;
+        return shadow96(addr, sz, bi);
     }
     if (run && (g_stage_fast ? v21_aligned(addr, o, V.ub_align) : !(o % V.ub_align) && !(addr % V.ub_align))) { g_ubs_place++; *bi = (VkDescriptorBufferInfo){b, o, run}; return 1; }
     g_ubs_copy++;   // DM_VK_UB_STATS
@@ -2121,23 +2137,42 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         if (g_stage_hot_v105 && !(diag & 3u) &&
             r[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && r[i].what == VKA_R_BUF &&
             !atomic_load_explicit(&g_nsbw, memory_order_relaxed)) {
-            int direct83 = 0;
+            int direct83 = 0; int shadow_hit96 = 0;
             if ((mode83 || epoch83) && st < 2 && !r[i].elem) {
                 if (mode83) ++total83;
                 if (epoch83) {
                     ubo83_span *slot = &slots83[st][r[i].binding & 63u];
                     direct83 = ubo83_probe(slot, epoch83, r[i].addr, r[i].size, V.ub_range, V.ub_align, bi);
                     // Deferred updates must still build or reuse the current pass's shadow.
-                    if (direct83 && UB.q.n && ub_overlaps(r[i].addr, r[i].size)) direct83 = 0;
+                    if (direct83 && UB.q.n && ub_overlaps(r[i].addr, r[i].size)) {
+                        // Probe verified the entire range. If the map changed
+                        // during the overlap scan, re-resolve as before.
+                        shadow_hit96 = shortcut96 && !mode83 &&
+                            atomic_load_explicit(epoch83, memory_order_acquire) == slot->gen;
+                        direct83 = 0;
+                    }
                     if (direct83) {
                         if (mode83) { hits83 += direct83 == 1; fills83 += direct83 == 2; }
                         ++g_ubs_place;
                     }
                 }
             }
-            if (!direct83 && !ubo_desc(r[i].addr, r[i].size, bi))
-                *bi = V.null_desc ? (VkDescriptorBufferInfo){VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}
-                                 : (VkDescriptorBufferInfo){g_zero.buf, g_zero.off, 65536};
+            if (!direct83) {
+                uint64_t before96 = g_ubs_n + g_ubs_copy;
+                int ok96 = shadow_hit96 ? shadow96(r[i].addr, r[i].size, bi) : ubo_desc(r[i].addr, r[i].size, bi);
+                if (shadow_hit96) ++buffers96.shortcut;
+                if (!ok96) {
+                    *bi = V.null_desc ? (VkDescriptorBufferInfo){VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}
+                                     : (VkDescriptorBufferInfo){g_zero.buf, g_zero.off, 65536};
+                } else if (shortcut96 && before96 != g_ubs_n + g_ubs_copy) {
+                    // Count successful new scratch copies only. Matching slot 0
+                    // (vertex c[3]) by address and size includes exact aliases.
+                    buffers96.copied += bi->range;
+                    if (bi->range >= 65536) buffers96.large += bi->range;
+                    if (!st && d->b.ubo[0][0].addr == r[i].addr && d->b.ubo[0][0].size == r[i].size)
+                        buffers96.cb3_match += bi->range;
+                }
+            }
             w->pBufferInfo = bi;
             g_w.n++;
             continue;
@@ -2150,9 +2185,25 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             case VKA_R_BUF: ok = storage ? ssbo_desc(r[i].addr, r[i].size, bi) : ubo_desc(r[i].addr, r[i].size, bi);
                 // A storage buffer bound shorter than the game bound it (a range of a virtual pool cut at the first run of physical memory, ssbo_desc): the shader's reads past what is bound are undefined
                 if (ok && storage && r[i].size && bi->range < r[i].size) {
+                    if (shortcut96) {
+                        ++buffers96.short_sb;
+                        buffers96.writable += !!(r[i].flags & DMSH_VK_BF_RW);
+                    }
                     static struct { uint64_t key, addr, size; unsigned binding; } seen[64]; static int ns; int dup = 0;   // (render thread only) each distinct shader, binding and buffer once
                     for (int q = 0; q < ns; q++) dup |= seen[q].key == sh->key && seen[q].addr == r[i].addr && seen[q].size == r[i].size && seen[q].binding == r[i].binding;
                     if (!dup && ns < 64) { seen[ns].key = sh->key; seen[ns].addr = r[i].addr; seen[ns].size = r[i].size; seen[ns].binding = r[i].binding; ns++;
+                    if (shortcut96 && r[i].addr <= UINT64_MAX - r[i].size) {
+                        // Probe placement metadata only. Never widen the descriptor
+                        // across a hole or assume adjacent buffers are contiguous.
+                        VkBuffer buf; VkDeviceSize off; uint64_t ph;
+                        uint64_t tail = r[i].addr + bi->range, gap = r[i].size - bi->range;
+                        uint64_t head = vka_addr_run(r[i].addr, r[i].size, &buf, &off);
+                        uint64_t next = vka_addr_run(tail, gap, &buf, &off);
+                        uint64_t mapped = nvn_sparse_run(r[i].addr, r[i].size, &ph);
+                        VLOG("FG-V96 short: stage=%d binding=%u writable=%d requested=%llu bound=%llu direct=%llu tail_direct=%llu virtual_run=%llu",
+                             st, r[i].binding, !!(r[i].flags & DMSH_VK_BF_RW), (unsigned long long)r[i].size,
+                             (unsigned long long)bi->range, (unsigned long long)head, (unsigned long long)next, (unsigned long long)mapped);
+                    }
                     VRED("shader %016llx binding %u: storage buffer %#llx size %#llx is bound with %llu bytes only (the shader may read past them)", (unsigned long long)sh->key, r[i].binding, (unsigned long long)r[i].addr, (unsigned long long)r[i].size, (unsigned long long)bi->range); } }
                 if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) {   // the shader may store into it
                     // a storage buffer bound with a size of its own is a real range: its stores are kept as a storage texel buffer's, so a buffer texture over
@@ -4018,7 +4069,7 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
 
     if (vka_rs_on()) rs_fetch_fix(sh, d);   // DM_RES_SCALE: a shader that fetches by pixel sees its 2D textures at one scale
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
-    ubs_tick();   // DM_VK_UB_STATS
+    if (!shortcut96) ubs_tick();   // DM_VK_UB_STATS
     if (R.on && UB.q.n && ub_hazard(d, sh, mesh, dw, di, mdi_n, mdi_st)) vka_rp_end();   // bounded draw ranges
     // FG-V36. Order prior writes, scratch reuse and subsequent reads.
     // FG-V37: one snapshot per uninterrupted group with the same inputs in a pass.
