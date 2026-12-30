@@ -11,12 +11,17 @@ code = r"""
 #include <vulkan/vulkan_core.h>
 #include "vka_ub_defer.h"
 #include "vka_ubo83.h"
+#include "vka_reach97.h"
+static unsigned span=256;
+static int reach97,base97;
+static struct shader {unsigned cb97_bytes,cb97_binding,cb97_reason;} shader, *sh=&shader;
+static struct {uint64_t attempts,eligible,variant,reasons[R97_OK+1],copies,bytes;} stats97;
 typedef struct { VkBuffer buf; uint64_t off; uint8_t *ptr; } vka_span;
 typedef struct { uint64_t addr,size; unsigned binding,elem; } range;
 static struct { vka_ub_q q; vka_span m_span[VKA_UBM_N]; } UB;
 static struct { unsigned ub_range,ub_align,null_desc; } V={65536,256,1};
 static vka_span g_zero;
-static uint8_t arena[128][256];
+static uint8_t arena[128][65536];
 static unsigned used,queries,change,fail;
 static uint64_t other,g_ubs_memo,g_ubs_inc,g_ubs_n,g_ubs_copy,g_ubs_place;
 static int shortcut96,mode83;
@@ -32,7 +37,7 @@ static ubo83_span slots83[2][64];
 #define cpu_read(a,out,n) 0
 int vka_ubo83_fill(ubo83_span *s,uint64_t a,uint64_t gen) {
     if(a!=4096) return 0;
-    *s=(ubo83_span){gen,4096,4352,0,(VkBuffer)1};
+    *s=(ubo83_span){gen,4096,4096+span,0,(VkBuffer)1};
     return 1;
 }
 static int ub_overlaps(uint64_t a,uint64_t n) {
@@ -40,9 +45,9 @@ static int ub_overlaps(uint64_t a,uint64_t n) {
     return vka_ub_overlaps(&UB.q,a,n);
 }
 static int vka_scratch(uint64_t n,unsigned align,vka_span *s) {
-    assert(used<128 && n==256 && align==256);
+    assert(used<128 && (n==256 || n==512 || n==65536) && align==256);
     if(fail) return 0;
-    *s=(vka_span){(VkBuffer)2,used*256u,arena[used]}; ++used;
+    *s=(vka_span){(VkBuffer)2,used*65536u,arena[used]}; ++used;
     return 1;
 }
 static int vka_tex_gw_read(uint64_t a,uint64_t n,void *out) {
@@ -57,7 +62,7 @@ static int ubo_desc(uint64_t a,uint64_t n,VkDescriptorBufferInfo *bi) {
 }
 static VkDescriptorBufferInfo bind(int st) {
     unsigned i=0;
-    range r[]={{4096,256,0,0}};
+    range r[]={{4096,span,0,0}};
     struct state { struct { range ubo[1][1]; } b; } state={0}, *d=&state;
     d->b.ubo[0][0]=r[0];
     VkDescriptorBufferInfo out={0},*bi=&out;
@@ -104,7 +109,7 @@ int main(void) {
             expected[j]=value;
             VkDescriptorBufferInfo a=bind(0),b=bind(0);
             assert(a.buffer==(VkBuffer)2 && a.range==256 && b.offset==a.offset && b.buffer==a.buffer);
-            assert(!memcmp(expected,arena[a.offset/256],256));
+            assert(!memcmp(expected,arena[a.offset/65536],256));
         }
         assert(queries==(mode?0:128) && used==64);
         if(mode) {
@@ -115,6 +120,23 @@ int main(void) {
             fail=1; ++other; assert(!bind(0).buffer && buffers96.copied==65*256);
         }
     }
+    fail=0; used=0; ++generation; span=65536;
+    reach97=base97=1;
+    shader=(struct shader){512,0,R97_OK};
+    VkDescriptorBufferInfo small=bind(0);
+    assert(small.range==512 && !memcmp(arena[0],expected,64) && arena[0][511]==other);
+    assert(bind(0).range==512 && stats97.copies==1 && stats97.bytes==512);
+    reach97=2; assert(bind(0).range==65536);
+    assert(!memcmp(arena[0],arena[1],512));
+    reach97=1; base97=0; assert(bind(0).range==65536);
+    base97=1; shader.cb97_binding=2; assert(bind(0).range==65536);
+    shader.cb97_binding=0; shader.cb97_reason=R97_DYNAMIC;
+    assert(bind(0).range==65536 && stats97.reasons[R97_DYNAMIC]==1);
+    shader.cb97_reason=R97_OK; assert(bind(1).range==65536);
+    change=1; assert(bind(0).range==65536);
+    reach97=0; assert(bind(0).range==65536);
+    vka_ub_reset(&UB.q); reach97=1;
+    assert(bind(0).range==65536 && bind(0).buffer==(VkBuffer)1);
     vka_ub_free(&UB.q);
 }
 """

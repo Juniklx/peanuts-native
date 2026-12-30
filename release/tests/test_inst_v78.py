@@ -83,7 +83,7 @@ static int start(void) {
     DY.pipe = 1; pixel = &fs; (void)g_inst_falls; (void)g_inst_runs;
 '''
 code += section("    int istart = 0; uint32_t i_wv", "    if (V.fb_loop) vka_tex_fb_loop_take();") + "{\n"
-code += section("            int same76 =", "    } else if (!bind_sets(d, sh, lay, VK_PIPELINE_BIND_POINT_GRAPHICS, NULL))")
+code += section("            int same76 =", "    } else if (!bind_sets(d, sh, lay, VK_PIPELINE_BIND_POINT_GRAPHICS, NULL,")
 code += r'''
     return istart;
 }

@@ -8,6 +8,7 @@
 #include "vka_memu_spv.h"
 #include "vka_read91.h"
 #include "vka_rgb92.h"
+#include "vka_reach97.h"
 #include "../nvn/nvn_gpu.h"
 #include "../nvn/nvn_progsnap.h"   // BindProgram records' program copies
 #include "../nvn/dmsh_chain.h"
@@ -875,7 +876,7 @@ static VkResult create92(const VkShaderModuleCreateInfo *ci, VkShaderModule *mod
          s.stops, s.add, s.mul, s.fma, s.marked, apply && !fallback && !r ? s.marked : 0u, fallback, (int)r, s.reason, s.opcode, s.operand, s.length, s.refs);
     return r;
 }
-static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn, uint8_t *fcomp, int variant) {
+static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn, uint8_t *fcomp, int variant, vka_shader *initial) {
     size_t nb = 0; uint32_t *w = lib_words(L, e, m, &nb, err, errn);
     if (!w) { *why = err; return VK_NULL_HANDLE; }
     if (variant == VKA_MOD_CENTROID_INPUT && !centroid_input(&w, &nb, (uint32_t)vka_shader_centroid_loc(key))) {
@@ -883,6 +884,20 @@ static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, con
     }
     if (fcomp && vka_spv_fout_comps(w, nb / 4, fcomp)) memset(fcomp, 0xf, 8);   // a pixel shader's output components (the colour write mask: vka_draw.c)
     prep_words(e, key, &w, &nb);
+    if (initial && e->stage == DMSH_VK_STAGE_VS && VKA_ENV("DM_VK_CB_REACH_V97", 0) && !(nb % 4)) {
+        const dmsh_vk_bind *cb = NULL;
+        for (uint32_t j=0; j<e->bind_count; ++j) {
+            const dmsh_vk_bind *b = initial->b+j;
+            if (b->set != DMSH_VK_SET_DRAW || b->kind != DMSH_VK_KIND_CBUF || b->reg ||
+                b->desc != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || b->count>1 || (b->flags & DMSH_VK_BF_NOSLOT)) continue;
+            if (cb) { cb=NULL; break; }
+            cb=b;
+        }
+        if (cb) {
+            initial->cb97_binding=cb->binding;
+            initial->cb97_bytes=reach97_scan(w,nb/4,cb->binding,&initial->cb97_reason);
+        }
+    }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nb, .pCode = w};
     VkShaderModule mod = VK_NULL_HANDLE; VkResult r = create92(&ci, &mod, e->stage, key, "module");
     free(w);
@@ -944,7 +959,7 @@ VkShaderModule vka_shader_module(vka_shader *s, int variant) {
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, variant == VKA_MOD_CENTROID_INPUT ? DMSH_VK_MOD_UINT_MIXED : variant);
     if (!m) return VK_NULL_HANDLE;
     const char *why = NULL; char err[256];
-    VkShaderModule mod = spv_module(s->lib, s->e, m, s->key, &why, err, sizeof err, NULL, variant);
+    VkShaderModule mod = spv_module(s->lib, s->e, m, s->key, &why, err, sizeof err, NULL, variant, NULL);
     if (!mod) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx variant %d: %s", (unsigned long long)s->key, variant, why); return VK_NULL_HANDLE; }
     pthread_mutex_lock(&g_mu);
     if (s->mods[variant]) { pthread_mutex_unlock(&g_mu); vk.vkDestroyShaderModule(V.dev, mod, NULL); return s->mods[variant]; }
@@ -1225,7 +1240,7 @@ vka_shader *vka_shader_make(const vka_shlib *L, uint64_t key) {
         if (!why && !m) why = "no base module";
         memset(s->fcomp, 0xf, sizeof s->fcomp);
         if (m && V.memu && (e->stage == DMSH_VK_STAGE_TS || e->stage == DMSH_VK_STAGE_MS)) {}   // drawn through compute: its converted modules are made at its first draw (vka_memu.c)
-        else if (m) s->mods[DMSH_VK_MOD_BASE] = spv_module(L, e, m, key, &why, err, sizeof err, e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_FOUT_COMPS", 1) ? s->fcomp : NULL, DMSH_VK_MOD_BASE); // (PR #164)
+        else if (m) s->mods[DMSH_VK_MOD_BASE] = spv_module(L, e, m, key, &why, err, sizeof err, e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_FOUT_COMPS", 1) ? s->fcomp : NULL, DMSH_VK_MOD_BASE, s); // (PR #164)
         if (m && !why && vka_rs_on() && s->mods[DMSH_VK_MOD_BASE]) rs_scan(s, L, s->e, m);   // DM_RES_SCALE: its use of the translator's scale code (above)
         // the formats its shader images declare (vka_imgdecl.h), when it has any. Not on Qualcomm's driver (512.676, Adreno 740): an R32_UINT / R32G32_UINT view
         // puts that format in the image's format list, the driver then makes the image without UBWC, and Kirby Star Allies' G-buffer, drawn uncompressed, came out in five
