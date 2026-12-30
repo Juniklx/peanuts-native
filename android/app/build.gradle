@@ -467,6 +467,15 @@ android {
         debug { manifest.srcFile 'src/ondevice/AndroidManifest.xml' }
     }
     signingConfigs {
+        // FG-V1 CI: use the existing, verified BOTW keystore instead of generating a new debug key.
+        if (System.getenv('NX_BOTW_DEBUG_STORE')) {
+            debug {
+                storeFile file(System.getenv('NX_BOTW_DEBUG_STORE'))
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
         if (nxLive || nxRelease) live { storeFile file(signStore); storePassword signPass; keyAlias signAlias; keyPassword signPass }   // PEANUTS: nxRelease too
     }
     buildTypes {

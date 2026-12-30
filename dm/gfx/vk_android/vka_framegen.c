@@ -289,6 +289,8 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     }
     F.pacer.decoupled = &nxhost_fps_decoupled && nxhost_fps_decoupled();   // the game's speed follows its measured rate (hle_fpslock.c sead_rate), not only held by the limiter
     F.pacer.min_base = (float)VKA_ENV("DM_LSFG_MIN_FPS", 30);   // its floor (live)
+    // FG-V1: keep the minimum-rate and warm-input checks, but shorten fixed 2x recovery after isolated stalls.
+    F.pacer.fixed_recovery_s = VKA_ENV("DM_LSFG_FAST_RECOVERY", 1) ? 0.25f : 0.0f;
     // DM_VK_FG_REFRESH_CAP=0: no cap (a driver whose display timing reports a refresh the panel does not run at)
     uint64_t rns = VKA_ENV("DM_VK_FG_REFRESH_CAP", 1) ? vka_refresh_ns() : 0;
     uint64_t count = F.count;
@@ -351,6 +353,13 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         static int ncap; if (st2 == 2 && capped && ncap++ < 4) VLOG("frame generation: not generating, %s (game frame period %.1f ms, measured %.1f ms)", why + 4, period * 1e3, F.pacer.smoothed_interval * 1e3);
         static int logged; if (st2 == 1 && !logged) { logged = 1; VLOG("frame generation: first %zu generated frame(s), game frame interval %.1f ms", ng, interval * 1e3); }
     }
+    // FG-V1: log transitions only; no per-frame I/O unless the existing trace is requested.
+    { static int previous = -1; int state = ng ? 1 : capped ? 2 : !warm ? 3 : 4;
+      if (VKA_ENV("DM_LSFG_RECOVERY_LOG", 0) && state != previous)
+          VLOG("FG-V1: %s (warm streak %u, base interval %.1f ms, recovery remaining %.1f ms, hold %.1f ms, submit %d)",
+               state == 1 ? "generating" : state == 2 ? "refresh capped" : state == 3 ? "warming or recovering" : "no generation planned or submit failed",
+               F.warm_streak, interval * 1e3, F.pacer.stable_until > tnow ? (F.pacer.stable_until - tnow) * 1e3 : 0.0, po.hold * 1e3, r);
+      previous = state; }
     was_capped = st2 == 2 && capped;
     vka_fps_fg(st2, (int)ng + 1);
     return (int)ng;
