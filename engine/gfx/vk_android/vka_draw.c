@@ -65,10 +65,7 @@ static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_fi
 static int g_stage_fast, g_stage_hot_v105, g_draw_env_snapshot;
 static int g_ubo_direct74, g_image_walk75;
 static uint64_t g_ubo_hits74, g_ubo_misses74;
-static int g_img_trace24, trace94, has_pending94;
-// Same recording thread and sampling decision as PT. Commit only complete
-// draws reaching the pipeline key, so early exits never mix phase samples.
-static uint64_t stamp94[5], elapsed94[5], samples94, pending94;
+static int g_img_trace24;
 // FG-V23: replay thread only. Set 1 and the optional set 2 have independent
 // graphics/compute state. Never retain a binding across command buffers.
 typedef struct {
@@ -188,7 +185,6 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     drv_memo_reset();   // the last submission's scratch spans go with its fence
     vka_pso_key_begin();
     descriptor_begin_v23();
-    trace94 = VKA_ENV("DM_VK_PHASE_V94", 0) == 1;
     g_img_trace24 = VKA_ENV("DM_VK_FG_IMG_TRACE", 0) != 0;
     g_stage_fast = VKA_ENV("DM_VK_STAGE_FAST", 0) != 0;
     ss_begin77();
@@ -3507,14 +3503,6 @@ void vka_draw_prof(char *b, size_t n, double draws) {
 void vka_draw_pace(char *b, size_t n, double *draw_us) {
     static dprof last; static uint64_t vk0, vb0, vk1, vb1, dh0, dm0, ds0;
     dprof d; dprof_take(&last, &d);
-    if (samples94) {
-        double scale = tick_us() / (double)samples94;
-        VLOG("FG-V94 phases: frame=%llu sampled=%llu pending=%llu walk_masks_us=%.4f images_us=%.4f hazards_us=%.4f targets_us=%.4f key_us=%.4f",
-             (unsigned long long)vka_frame(), (unsigned long long)samples94, (unsigned long long)pending94,
-             elapsed94[0]*scale, elapsed94[1]*scale, elapsed94[2]*scale, elapsed94[3]*scale, elapsed94[4]*scale);
-        memset(elapsed94, 0, sizeof elapsed94);
-        samples94 = pending94 = 0;
-    }
     uint64_t vk = g_vin_kept - vk0, vb = g_vin_built - vb0, bk = g_vb_kept - vk1, bb = g_vb_bound - vb1, dh = g_dm_hit - dh0, dm = g_dm_miss - dm0, ds = g_dm_stamp - ds0;
     vk0 = g_vin_kept; vb0 = g_vin_built; vk1 = g_vb_kept; vb1 = g_vb_bound; dh0 = g_dm_hit; dm0 = g_dm_miss; ds0 = g_dm_stamp;
     *draw_us = 0; if (n) b[0] = 0;
@@ -4027,10 +4015,6 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
     }
     if (images_pending) { vka_rp_end(); make_images(d, sh, 0); }
     uint64_t resolved24 = pending24 ? cntvct() : 0;
-    if (trace94 && g_prof) {
-        stamp94[1] = cntvct();
-        has_pending94 = images_pending != 0;
-    }
 
     if (vka_rs_on()) rs_fetch_fix(sh, d);   // DM_RES_SCALE: a shader that fetches by pixel sees its 2D textures at one scale
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
@@ -4151,7 +4135,6 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
                  (resolved24 - pending24) * us / 1000.0, (end24 - resolved24) * us / 1000.0);
         }
     }
-    if (trace94 && g_prof) stamp94[2] = cntvct();
     int same_targets = R.on && rt_same(rt, has_rt, &R.rt, R.has_rt);
     uint64_t depth_checked_pass = UINT64_MAX;
     if (same_targets && (R.df || R.sf)) {
@@ -4772,20 +4755,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // Choosing its class after make_images can bind a stale CPU image instead of the compute pass's GPU-written rows.
     tex_masks(sh, k.tex_u, k.tex_s);
     c.lay = &lay; c.k = &k; const vka_shader *fs;
-    if (trace94 && g_prof) stamp94[0] = cntvct();
-    if (!draw_pass_prepare(&c)) return;
-    if (trace94 && g_prof) stamp94[3] = cntvct();
-    if (!draw_key(d, sh, c.mesh, c.topo, &k, &fs)) return;
-    if (trace94 && g_prof) {
-        pending94 += has_pending94;
-        stamp94[4] = cntvct();
-        uint64_t prev = g_pt_last;
-        for (int j = 0; j < 5; ++j) {
-            elapsed94[j] += stamp94[j] - prev;
-            prev = stamp94[j];
-        }
-        ++samples94;
-    }
+    if (!draw_pass_prepare(&c) || !draw_key(d, sh, c.mesh, c.topo, &k, &fs)) return;
     c.fs = fs;
     if (!draw_bind(&c) || !draw_dyn(&c)) return;
     if (g_rtl_pass || c.hd) draw_log(&c);   // (draw_log's two blocks: DM_VK_RT_LOG's pass, a depth target)

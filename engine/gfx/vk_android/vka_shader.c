@@ -855,12 +855,12 @@ static VkResult create92(const VkShaderModuleCreateInfo *ci, VkShaderModule *mod
                          unsigned stage, uint64_t key, const char *path) {
     unsigned target = stage == DMSH_VK_STAGE_FS ? read91_target(key) : 0;
     int mode = target && target <= 10 ? VKA_ENV("DM_VK_RGB_V92", 0) : 0;
-    if ((mode < 1 || mode > 4) || VKA_ENV("DM_VK_READ_V91", 0) || ci->codeSize % 4)
+    if ((mode != 1 && mode != 2) || VKA_ENV("DM_VK_READ_V91", 0) || ci->codeSize % 4)
         return create91(ci, mod, stage, key, path);
     rgb92_stats s;
     size_t used;
-    uint32_t *words = rgb92_patch(ci->pCode, ci->codeSize/4, &used, &s, mode >= 3);
-    int apply = words && (mode == 1 || mode == 3);
+    uint32_t *words = rgb92_patch(ci->pCode, ci->codeSize/4, &used, &s);
+    int apply = words && mode == 1;
     VkShaderModuleCreateInfo patched = *ci;
     if (apply) { patched.pCode = words; patched.codeSize = used * 4; }
     VkResult r = vk.vkCreateShaderModule(V.dev, &patched, NULL, mod);
@@ -870,10 +870,9 @@ static VkResult create92(const VkShaderModuleCreateInfo *ci, VkShaderModule *mod
         r = vk.vkCreateShaderModule(V.dev, ci, NULL, mod);
     }
     free(words);
-    VLOG("FG-V92 RGB: target=%u fs=%016llx path=%s mode=%d outputs=%u stores=%u roots=%u shared=%u stops=%u add_sub=%u mul=%u fma=%u marked=%u applied=%u fallback=%d result=%d reason=%s opcode=%u operand=%u length=%u refs=%u reads94=%u inserts94=%u alpha94=%u consumer94=%u index94=%u",
+    VLOG("FG-V92 RGB: target=%u fs=%016llx path=%s mode=%d outputs=%u stores=%u roots=%u shared=%u stops=%u add_sub=%u mul=%u fma=%u marked=%u applied=%u fallback=%d result=%d reason=%s opcode=%u operand=%u length=%u refs=%u",
          target, (unsigned long long)key, path, mode, s.outputs, s.stores, s.roots, s.shared,
-         s.stops, s.add, s.mul, s.fma, s.marked, apply && !fallback && !r ? s.marked : 0u, fallback, (int)r, s.reason, s.opcode, s.operand, s.length, s.refs,
-         s.reads94, s.inserts94, s.alpha94, s.consumer94, s.index94);
+         s.stops, s.add, s.mul, s.fma, s.marked, apply && !fallback && !r ? s.marked : 0u, fallback, (int)r, s.reason, s.opcode, s.operand, s.length, s.refs);
     return r;
 }
 static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn, uint8_t *fcomp, int variant) {

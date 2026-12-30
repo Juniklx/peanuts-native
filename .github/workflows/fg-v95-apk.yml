@@ -1,8 +1,8 @@
-name: FG-V94 all-games Android APK (permanent signer)
+name: FG-V95 all-games Android APK (permanent signer)
 
 on:
   push:
-    branches: ['experimental/fg-v94']
+    branches: ['experimental/fg-v95']
     paths:
       - 'engine/**'
       - 'app/**'
@@ -10,19 +10,19 @@ on:
       - 'release/tests/**'
       - 'release/release-titles.txt'
       - 'peanuts-docs/reference/env_switches.tsv'
-      - '.github/workflows/fg-v94-apk.yml'
+      - '.github/workflows/fg-v95-apk.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: fg-v94-apk-${{ github.ref }}
+  group: fg-v95-apk-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   apk:
-    if: github.ref == 'refs/heads/experimental/fg-v94'
+    if: github.ref == 'refs/heads/experimental/fg-v95'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -115,23 +115,23 @@ jobs:
           python3 packer/xlate_tree.py --check-lib "$stage/lib/libdmsh_xlate.so"
           echo "NX_PACK_STAGE=$stage" >> "$GITHUB_ENV"
 
-      - name: Compile FG-V94 all-games Android APK
+      - name: Compile FG-V95 all-games Android APK
         working-directory: app
         shell: bash
         run: |
           set -euo pipefail
-          version_code=$((725000 + GITHUB_RUN_NUMBER))
+          version_code=$((726000 + GITHUB_RUN_NUMBER))
           echo "FG_VERSION_CODE=$version_code" >> "$GITHUB_ENV"
           for attempt in 1 2 3; do
             if ./gradlew --no-daemon --stacktrace \
               -PnxApp=peanuts -PnxAppId=botwcpudiag \
-              -PnxVersion=0.2.3-FG-V94 -PnxVersionCode="$version_code" \
+              -PnxVersion=0.2.3-FG-V95 -PnxVersionCode="$version_code" \
               '-PnxLabel=Peanuts Native FG' \
               -PnxGenericHost=true -PnxLsfg=true -PnxKits=bundled \
-              -PnxPackStage="$NX_PACK_STAGE" apk 2>&1 | tee "$RUNNER_TEMP/fg-v94-gradle.log"; then
+              -PnxPackStage="$NX_PACK_STAGE" apk 2>&1 | tee "$RUNNER_TEMP/fg-v95-gradle.log"; then
               break
             fi
-            if [[ "$attempt" == 3 ]] || ! grep -Eq 'Received status code 429|429 Too Many Requests' "$RUNNER_TEMP/fg-v94-gradle.log"; then
+            if [[ "$attempt" == 3 ]] || ! grep -Eq 'Received status code 429|429 Too Many Requests' "$RUNNER_TEMP/fg-v95-gradle.log"; then
               for build in .cxx/RelWithDebInfo/*/arm64-v8a; do
                 if [[ -f "$build/build.ninja" ]]; then
                   "$ANDROID_HOME/cmake/3.22.1/bin/ninja" -C "$build" -k0 nxhost || true
@@ -142,8 +142,8 @@ jobs:
             sleep "$((attempt * 45))"
           done
           test -s out/nxnative-android-peanuts.apk
-          mkdir -p "$RUNNER_TEMP/fg-v94-artifacts"
-          cp out/nxnative-android-peanuts.apk "$RUNNER_TEMP/fg-v94-artifacts/PeanutsNative-0.2.3-FG-V94.apk"
+          mkdir -p "$RUNNER_TEMP/fg-v95-artifacts"
+          cp out/nxnative-android-peanuts.apk "$RUNNER_TEMP/fg-v95-artifacts/PeanutsNative-0.2.3-FG-V95.apk"
 
       - name: Verify APK package, version and permanent certificate
         env:
@@ -151,13 +151,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/fg-v94-artifacts"
-          apk=PeanutsNative-0.2.3-FG-V94.apk
+          cd "$RUNNER_TEMP/fg-v95-artifacts"
+          apk=PeanutsNative-0.2.3-FG-V95.apk
           python3 "$GITHUB_WORKSPACE/release/tests/fg_catalog.py" "$apk" "$GITHUB_WORKSPACE"
           badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")"
           grep -F "package: name='dev.nxnative.android.botwcpudiag'" <<< "$badging"
           grep -F "versionCode='$FG_VERSION_CODE'" <<< "$badging"
-          grep -F "versionName='0.2.3-FG-V94'" <<< "$badging"
+          grep -F "versionName='0.2.3-FG-V95'" <<< "$badging"
           python3 - "$apk" <<'PYTHON'
           import io, os, pathlib, sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as apk:
@@ -165,15 +165,19 @@ jobs:
                   for name in ("packer/shader_split.py", "games/01006F600FFC8000/game.tsv"):
                       if tools.read(name) != (pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / name).read_bytes():
                           raise SystemExit("Bundled packer file differs from source: " + name)
-                  print("FG-V94 BNSH range reader and LEGO profile verified")
+                  print("FG-V95 BNSH range reader and LEGO profile verified")
               host = apk.read("lib/arm64-v8a/libnxhost.so")
-              for marker in (b"FG-V94 snapshot:", b"FG-V94 phases:", b"FG-V93 support:", b"FG-V92 RGB:", b"FG-V91 SPIRV:", b"FG-V90 tail:", b"FG-V89 focus:", b"FG-V88 GPU:", b"FG-V87 batch:", b"FG-V86 overlap:", b"FG-V85 feedback:", b"FG-V84 retry:", b"FG-V83 UBO:", b"FG-V82 writes:", b"FG-V81 ground:", b"FG-V81 copy:", b"FG-V80 sweep:", b"FG-V79 terrain:", b"FG-V78 VS:", b"FG-V77 pairs:", b"FG-V77 diagnostics: begin", b"FG-V76 chunks:"):
+              if b"DM_VK_SNAPSHOT_COLOR_V94" in host or b"FG-V94 phases:" in host:
+                  raise SystemExit("Unexpected V94 Vulkan experiment in recovery APK")
+              for marker in (b"FG-V93 support:", b"FG-V92 RGB:", b"FG-V91 SPIRV:", b"FG-V90 tail:", b"FG-V89 focus:", b"FG-V88 GPU:", b"FG-V87 batch:", b"FG-V86 overlap:", b"FG-V85 feedback:", b"FG-V84 retry:", b"FG-V83 UBO:", b"FG-V82 writes:", b"FG-V81 ground:", b"FG-V81 copy:", b"FG-V80 sweep:", b"FG-V79 terrain:", b"FG-V78 VS:", b"FG-V77 pairs:", b"FG-V77 diagnostics: begin", b"FG-V76 chunks:"):
                   if marker not in host:
                       raise SystemExit("Missing Vulkan instrumentation: " + marker.decode())
               if b"FG-V69 mask: native grant ready" not in host or b"FG-V68 cheats:" not in host or b"FG-V65 HDR:" not in host or b"FG-V64 GPU:" not in host or b"FG-V63 reuse:" not in host or b"FG-V62 third:" not in host or b"FG-V59 native:" not in host or b"FG-V58 retry:" not in host or b"FG-V57 retry:" not in host or b"FG-V55 retry:" not in host or b"FG-V54 split:" not in host or b"FG-V53 R8:" not in host or b"FG-V52 aux:" not in host or b"FG-V51 geometry:" not in host or b"FG-V51 scene:" not in host or b"FG-V50 Crash: scaled mask" not in host or b"FG-V50 Crash: stencil draw" not in host or b"FG-V49 Crash: color_only" not in host or b"FG-V49 Crash: independent depth" not in host or b"FG-V48 Crash:" not in host or b"FG-V47 present:" not in host or b"FG-V47 Crash:" not in host or b"FG-V46 mix" not in host or b"FG-V45 filter:" not in host or b"FG-V43 UI:" not in host or b"FG-V42 terrain:" not in host or b"FG-V33 terrain:" not in host or b"FG-V34 light:" not in host or b"FG-V36 shrine:" not in host or b"FG-V37 terrain:" not in host or b"FG-V38 rain:" not in host or b"FG-V39 UI:" not in host or b"FG-V40 UI:" not in host:
                   raise SystemExit("Missing terrain or lighting adjustment in host")
               dex = b"".join(apk.read(p) for p in apk.namelist() if p.endswith(".dex"))
-          for token in ("DM_VK_SNAPSHOT_COLOR_V94=1", "DM_VK_PHASE_V94=1", "DM_VK_RGB_V92=4", "DM_VK_HOT_V88=1", "DM_VK_FOCUS_V89=1", "DM_VK_UBO_SPAN_V83=1", "DM_VK_GROUND_BATCH_V79=1", "DM_VK_INSTANCE_VS_V78=1", "DM_VK_CRASH_RECOVER_V46=1", "FG shared optimizations", "DM_VK_SHARED_FILTER_LOG=1", "DM_VK_BOTW_UI_V43=3", "DM_VK_BOTW_UI_V40=1", "DM_VK_BOTW_UI_V39=2", "DM_VK_BOTW_RAIN_V38=1", "DM_VK_BOTW_GROUND_V37=7", "DM_VK_BOTW_SHRINE_V36=7", "DM_VK_BOTW_LIGHT_V34=1", "DM_VK_BOTW_TERRAIN_V33=3", "Capturar diagnóstico LSFG", "Captura LSFG solicitada", "fgcapture\n"):
+          if b"DM_VK_SNAPSHOT_COLOR_V94=1" in dex or b"DM_VK_PHASE_V94=1" in dex:
+              raise SystemExit("Unexpected V94 defaults in recovery APK")
+          for token in ("DM_VK_SUPPORT_V93=1", "DM_VK_RGB_V92=2", "DM_VK_HOT_V88=1", "DM_VK_FOCUS_V89=1", "DM_VK_UBO_SPAN_V83=1", "DM_VK_GROUND_BATCH_V79=1", "DM_VK_INSTANCE_VS_V78=1", "DM_VK_CRASH_RECOVER_V46=1", "FG shared optimizations", "DM_VK_SHARED_FILTER_LOG=1", "DM_VK_BOTW_UI_V43=3", "DM_VK_BOTW_UI_V40=1", "DM_VK_BOTW_UI_V39=2", "DM_VK_BOTW_RAIN_V38=1", "DM_VK_BOTW_GROUND_V37=7", "DM_VK_BOTW_SHRINE_V36=7", "DM_VK_BOTW_LIGHT_V34=1", "DM_VK_BOTW_TERRAIN_V33=3", "Capturar diagnóstico LSFG", "Captura LSFG solicitada", "fgcapture\n"):
               if token.encode("utf-8") not in dex:
                   raise SystemExit("Missing LSFG capture UI or command in APK")
           PYTHON
@@ -190,8 +194,8 @@ jobs:
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: peanuts-fg-v94-permanent-signed-apk
-          path: ${{ runner.temp }}/fg-v94-artifacts/*
+          name: peanuts-fg-v95-permanent-signed-apk
+          path: ${{ runner.temp }}/fg-v95-artifacts/*
           retention-days: 7
           if-no-files-found: error
 
@@ -245,8 +249,6 @@ jobs:
         run: python3 release/tests/test_rgb_v92.py
       - name: Compare scaled support buffer bytes across submissions
         run: python3 release/tests/test_support_v93.py
-      - name: Validate RADV snapshot allocation and fallback
-        run: python3 release/tests/test_snapshot_v94.py
 
       - name: Check FG-V33 terrain and FG-V34/V38 lighting fragment transforms
         run: |

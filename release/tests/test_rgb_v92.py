@@ -24,7 +24,7 @@ static VkResult mock(VkDevice dev, const VkShaderModuleCreateInfo *ci,
     ++calls;
     if (ci->pCode!=orig) {
         ++changes;
-        assert(calls==1 && (mode92==1 || mode92==3));
+        assert(calls==1 && mode92==1);
         if(reject) return VK_ERROR_UNKNOWN;
     }
     *mod=(VkShaderModule)1;
@@ -35,17 +35,15 @@ static struct { PFN_vkCreateShaderModule vkCreateShaderModule; } vk={mock};
 code += shader[shader.index('static VkResult create91('):shader.index('static VkShaderModule spv_module(')]
 code += r"""
 int main(int argc,char **argv) {
-    assert(argc==5);
-    mode92=atoi(argv[4]);
+    assert(argc==4);
     uint32_t w[4096], backup[4096];
     FILE *f=fopen(argv[1],"rb"); assert(f);
     size_t n=fread(w,4,4096,f); fclose(f); assert(n>5 && n<4096);
     memcpy(backup,w,n*4);
     rgb92_stats stats; size_t used;
     unsigned expected=(unsigned)atoi(argv[3]);
-    uint32_t *o=rgb92_patch(w,n,&used,&stats,mode92>=3);
+    uint32_t *o=rgb92_patch(w,n,&used,&stats);
     assert(stats.reason);
-    if(expected && !o) fprintf(stderr,"reason=%s op=%u operand=%u reads=%u inserts=%u consumer=%u refs=%u\n",stats.reason,stats.opcode,stats.operand,stats.reads94,stats.inserts94,stats.consumer94,stats.refs);
     if(expected) assert(!strcmp(stats.reason,"eligible"));
     if(stats.opcode==61) assert(!strcmp(stats.reason,"output_read") && stats.operand==3);
     assert(!!o==!!expected && used==n+3*expected);
@@ -63,13 +61,13 @@ int main(int argc,char **argv) {
     assert(!create92(&ci,&mod,0,key,"module"));
     assert(!create92(&ci,&mod,1,UINT64_C(0xbd7ffdd435c6c3bc),"module"));
     assert(!create92(&ci,&mod,1,UINT64_C(0xecb4242efaf4042b),"module"));
-    mode92++; assert(!create92(&ci,&mod,1,key,"module"));
+    mode92=2; assert(!create92(&ci,&mod,1,key,"module"));
     mode92=0; assert(!create92(&ci,&mod,1,key,"module"));
     mode91=2; mode92=1; assert(!create92(&ci,&mod,1,key,"module"));
     assert(!changes && calls==6 && !memcmp(w,backup,n*4));
-    mode92=3; for(size_t i=0;i<n;i++) free(rgb92_patch(w,i,&used,&stats,mode92>=3));
-    w[5]=0; assert(!rgb92_patch(w,n,&used,&stats,mode92>=3));
-    w[5]=0xffff0000u; assert(!rgb92_patch(w,n,&used,&stats,mode92>=3));
+    for(size_t i=0;i<n;i++) free(rgb92_patch(w,i,&used,&stats));
+    w[5]=0; assert(!rgb92_patch(w,n,&used,&stats));
+    w[5]=0xffff0000u; assert(!rgb92_patch(w,n,&used,&stats));
 }
 """
 body = """
@@ -135,33 +133,17 @@ tests = [
     (body.replace("%rgba = OpCompositeConstruct %v4 %d %one %zero %alpha\nSTORE",
                   "%last = OpAccessChain %pf %out %i3\nOpStore %last %d"),0),
 ]
-base = body.split("EXTRA")[0]
-tail = "OpReturn\nOpFunctionEnd"
-insert = base + """%old = OpLoad %v4 %out
-%new = OpCompositeInsert %v4 %d %old 1
-OpStore %out %new
-""" + tail
-cases94 = [
-    (insert,3),
-    (insert.replace("%old 1","%old 3"),0),
-    (insert.replace("OpStore %out %new","OpStore %out %new\nOpStore %depth %d"),0),
-    (insert.replace("OpStore %out %new","OpStore %out %new\nOpStore %out %new"),0),
-    (insert.replace("%new =", "%x = OpCompositeExtract %float %old 0\n%new ="),0),
-    (body.replace("EXTRA","%old = OpLoad %v4 %out\n%x = OpCompositeExtract %float %old 3"),3),
-    (body.replace("EXTRA","%old = OpLoad %v4 %out\n%x = OpCompositeExtract %float %old 0"),0),
-]
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/"test92"
     for flags in (["-O2"],["-O1","-no-pie","-fsanitize=address,undefined","-fno-sanitize-recover=all"]):
         subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror",*flags,
                         "-I",root/"third_party/vulkan-headers/include","-I",vk,
                         "-x","c","-","-o",exe],input=code,text=True,check=True)
-        for src,count,mode in ([(src,n,m) for src,n in tests for m in (1,3)] +
-                               [(src,n if m==3 else 0,m) for src,n in cases94 for m in (1,3)]):
+        for i,(src,count) in enumerate(tests):
             asm=src.replace("DECORATION","").replace("EXTRA","").replace("STORE","OpStore %out %rgba")
             subprocess.run(["spirv-as","--target-env","vulkan1.1","-o","in.spv","-"],input=asm,text=True,cwd=tmp,check=True)
             subprocess.run(["spirv-val","--target-env","vulkan1.1","in.spv"],cwd=tmp,check=True)
-            subprocess.run([exe,"in.spv","out.spv",str(count),str(mode)],cwd=tmp,check=True)
+            subprocess.run([exe,"in.spv","out.spv",str(count)],cwd=tmp,check=True)
             subprocess.run(["spirv-val","--target-env","vulkan1.1","out.spv"],cwd=tmp,check=True)
             def disassemble(path):
                 return subprocess.check_output(["spirv-dis","--raw-id","--no-header",path],cwd=tmp,text=True).splitlines()
