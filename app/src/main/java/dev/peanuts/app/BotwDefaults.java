@@ -46,6 +46,7 @@ final class BotwDefaults {
         // Retain direct UBO spans during targeted fragment shader profiling.
         "DM_VK_UBO_SPAN_V83=1",
         "DM_VK_UB_SHADOW_V96=1",
+        "DM_VK_DIAG_V98=1",
         "DM_VK_CB_REACH_V97=1",
         "DM_VK_UB_STATS=1000",
         "DM_VK_RGB_V92=2",

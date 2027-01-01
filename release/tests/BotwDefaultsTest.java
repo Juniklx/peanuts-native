@@ -23,6 +23,7 @@ public final class BotwDefaultsTest {
         check("1".equals(m.get("DM_VK_CHUNK_BALANCE_V76")));
         check("1".equals(m.get("DM_VK_UBO_SPAN_V83")));
         check("1".equals(m.get("DM_VK_UB_SHADOW_V96")));
+        check("1".equals(m.get("DM_VK_DIAG_V98")));
         check("1".equals(m.get("DM_VK_CB_REACH_V97")));
         check("1000".equals(m.get("DM_VK_UB_STATS")));
         check(!m.containsKey("DM_VK_SNAPSHOT_COLOR_V94"));
@@ -48,7 +49,7 @@ public final class BotwDefaultsTest {
         check("1000".equals(m.get("DM_VK_PACE_LOG")));
         // Push deltas follow the driver's default. Mode and quality stay user-controlled.
         check(!m.containsKey("DM_VK_PUSH_DELTA") && !m.containsKey("DM_OPMODE"));
-        for (String key : new String[]{"DM_VK_ENC_SINGLE_V73","DM_VK_UBO_DIRECT_V74","DM_VK_IMAGE_WALK_V75","DM_VK_CHUNK_BALANCE_V76","DM_VK_INSTANCE_VS_V78","DM_VK_GROUND_BATCH_V79","DM_VK_UBO_SPAN_V83","DM_VK_UB_SHADOW_V96","DM_VK_CB_REACH_V97","DM_VK_UB_STATS","DM_VK_RGB_V92","DM_VK_SUPPORT_V93","DM_VK_HOT_V88","DM_VK_FOCUS_V89","DM_VK_PACE_LOG"}) {
+        for (String key : new String[]{"DM_VK_ENC_SINGLE_V73","DM_VK_UBO_DIRECT_V74","DM_VK_IMAGE_WALK_V75","DM_VK_CHUNK_BALANCE_V76","DM_VK_INSTANCE_VS_V78","DM_VK_GROUND_BATCH_V79","DM_VK_UBO_SPAN_V83","DM_VK_UB_SHADOW_V96","DM_VK_CB_REACH_V97","DM_VK_DIAG_V98","DM_VK_UB_STATS","DM_VK_RGB_V92","DM_VK_SUPPORT_V93","DM_VK_HOT_V88","DM_VK_FOCUS_V89","DM_VK_PACE_LOG"}) {
             env.add(key+"=0");
             check("0".equals(map(env).get(key)));
         }

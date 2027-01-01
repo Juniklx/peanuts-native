@@ -12,9 +12,15 @@ code = r"""
 #include "vka_ub_defer.h"
 #include "vka_ubo83.h"
 #include "vka_reach97.h"
+#include "vka_diag98.h"
+static int diag98,g_prof;
+static unsigned mask98;
+static counters98 stats98;
+static uint64_t ticks;
+static uint64_t cntvct(void) { return ++ticks; }
 static unsigned span=256;
 static int reach97,base97;
-static struct shader {unsigned cb97_bytes,cb97_binding,cb97_reason;} shader, *sh=&shader;
+static struct shader {unsigned cb97_bytes,cb97_binding,cb97_reason; uint64_t key;} shader, *sh=&shader;
 static struct {uint64_t attempts,eligible,variant,reasons[R97_OK+1],copies,bytes;} stats97;
 typedef struct { VkBuffer buf; uint64_t off; uint8_t *ptr; } vka_span;
 typedef struct { uint64_t addr,size; unsigned binding,elem; } range;
@@ -58,7 +64,7 @@ code += draw[draw.index('static int shadow96('):draw.index('// A uniform buffer:
 code += r"""
 static int ubo_desc(uint64_t a,uint64_t n,VkDescriptorBufferInfo *bi) {
     ++queries; assert(ub_overlaps(a,n));
-    return shadow96(a,n,bi);
+    return shadow96(a,n,bi,0);
 }
 static VkDescriptorBufferInfo bind(int st) {
     unsigned i=0;
@@ -121,6 +127,8 @@ int main(void) {
         }
     }
     fail=0; used=0; ++generation; span=65536;
+    assert(!ticks && !stats98.attempts);
+    diag98=g_prof=1;
     reach97=base97=1;
     shader=(struct shader){512,0,R97_OK};
     VkDescriptorBufferInfo small=bind(0);
@@ -128,7 +136,14 @@ int main(void) {
     assert(bind(0).range==512 && stats97.copies==1 && stats97.bytes==512);
     reach97=2; assert(bind(0).range==65536);
     assert(!memcmp(arena[0],arena[1],512));
+    assert(stats98.attempts==3 && stats98.copies==2 && stats98.memo==1);
+    assert(stats98.bytes==65536+512 && stats98.builds==2 && stats98.build==2);
+    assert(stats98.probes==3 && stats98.overlap==3);
+    mask98=3;
     reach97=1; base97=0; assert(bind(0).range==65536);
+    assert(stats98.dry==1 && stats98.flags[1]==1 && stats98.blocked==1);
+    assert(stats98.table[0].memo==2 && stats98.table[0].blocked==1);
+    mask98=0;
     base97=1; shader.cb97_binding=2; assert(bind(0).range==65536);
     shader.cb97_binding=0; shader.cb97_reason=R97_DYNAMIC;
     assert(bind(0).range==65536 && stats97.reasons[R97_DYNAMIC]==1);
@@ -137,6 +152,13 @@ int main(void) {
     reach97=0; assert(bind(0).range==65536);
     vka_ub_reset(&UB.q); reach97=1;
     assert(bind(0).range==65536 && bind(0).buffer==(VkBuffer)1);
+    assert(stats98.attempts==stats97.attempts);
+    assert(stats98.copies+stats98.memo+stats98.failed==stats98.attempts);
+    counters98 counts={0};
+    for(uint64_t i=0;i<9;i++) note98(&counts,0,i|(i<<32),1,65536,0);
+    assert(counts.overflow==1 && counts.bytes==9*65536);
+    note98(&counts,0,0,0,0,0);
+    assert(counts.failed==1 && !counts.memo);
     vka_ub_free(&UB.q);
 }
 """

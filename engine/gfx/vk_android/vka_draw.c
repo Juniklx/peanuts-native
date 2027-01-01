@@ -13,6 +13,7 @@
 #include "vka_write82.h"
 #include "vka_ubo83.h"
 #include "vka_reach97.h"
+#include "vka_diag98.h"
 #include "vka_retry84.h"
 #include "vka_feedback85.h"
 #include "vka_batch87.h"
@@ -69,6 +70,10 @@ static struct {
     uint64_t shortcut, copied, cb3_match, large, short_sb, writable;
 } buffers96;
 static int reach97;
+static int diag98;
+static unsigned mask98;
+static counters98 stats98;
+static inline uint64_t cntvct(void);
 static struct {
     uint64_t attempts, eligible, copies, bytes, reasons[R97_OK+1], variant;
 } stats97;
@@ -209,6 +214,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
     shortcut96 = VKA_ENV("DM_VK_UB_SHADOW_V96", 0) == 1;
     reach97 = shortcut96 ? VKA_ENV("DM_VK_CB_REACH_V97", 0) : 0;
+    diag98 = reach97 && VKA_ENV("DM_VK_DIAG_V98", 0) == 1 && VKA_ENV("DM_VK_UB_STATS", 0) > 0;
     if (shortcut96) ubs_tick();   // Sample once per submission, not per draw.
     mode83 = vka_ubo83_begin(mode83, total83, hits83, fills83);
     total83 = hits83 = fills83 = 0;
@@ -1281,6 +1287,33 @@ static uint64_t g_ubs_n, g_ubs_bytes, g_ubs_memo, g_ubs_place, g_ubs_copy, g_ubs
 uint64_t g_ubs_ov_calls, g_ubs_ov_scan;   // (vka_tex_gw.c vka_tex_gw_overlay)
 static void ubs_note(uint64_t sz) { g_ubs_n++; g_ubs_bytes += sz; g_ubs_b[sz <= 256 ? 0 : sz <= 1024 ? 1 : sz <= 4096 ? 2 : sz <= 16384 ? 3 : sz <= 65536 ? 4 : 5]++; }
 uint64_t now_ns(void); uint64_t vka_frame(void);
+static double tick_us(void);
+static void report98(unsigned long long frame, double nf) {
+    counters98 *s = &stats98;
+    double us = tick_us();
+#define N98(x) ((unsigned long long)s->x)
+    VLOG("FG-V98 CB3: frame=%llu frames=%.0f attempts=%llu copies=%llu bytes=%llu memo=%llu failed=%llu blocked_prefix=%llu overflow=%llu",
+         frame, nf, N98(attempts), N98(copies), N98(bytes), N98(memo), N98(failed), N98(blocked), N98(overflow));
+    VLOG("FG-V98 gates: frame=%llu dry=%llu candidate=%llu mesh=%llu missing_vs=%llu inst_bind=%llu variant=%llu vin=%llu tex=%llu dry_start=%llu dry_join=%llu dry_solo=%llu",
+         frame, N98(dry), N98(flags[1]), N98(flags[2]), N98(flags[3]), N98(flags[4]), N98(flags[5]), N98(flags[6]), N98(flags[7]), N98(start), N98(join), N98(solo));
+    // Sample totals in microseconds. Overlap and build nest inside writes.
+    VLOG("FG-V98 CPU: frame=%llu images=%llu scan_us=%.2f prepare_us=%.2f pass_key_us=%.2f sets=%llu writes_us=%.2f push_us=%.2f other_us=%.2f candidate_other_us=%.2f probes=%llu overlap_us=%.2f builds=%llu build_us=%.2f incremental=%llu",
+         frame, N98(images), s->scan*us, s->prepare*us, s->rest*us, N98(sets), s->writes*us, s->push*us,
+         s->other*us, s->candidate_other*us, N98(probes), s->overlap*us, N98(builds), s->build*us, N98(incremental));
+#undef N98
+    for (int rank = 1; rank <= 3; ++rank) {
+        shader98 *top = NULL;
+        for (unsigned i = 0; i < CAP98; ++i)
+            if (s->table[i].bytes && (!top || s->table[i].bytes > top->bytes)) top = &s->table[i];
+        if (!top) break;
+        VLOG("FG-V98 shader: frame=%llu rank=%d vs=%016llx attempts=%llu copies=%llu bytes=%llu memo=%llu blocked_prefix=%llu",
+             frame, rank, (unsigned long long)top->key, (unsigned long long)top->attempts,
+             (unsigned long long)top->copies, (unsigned long long)top->bytes,
+             (unsigned long long)top->memo, (unsigned long long)top->blocked);
+        top->bytes = 0;
+    }
+    memset(s, 0, sizeof *s);
+}
 static void ubs_tick(void) {
     int ms = VKA_ENV("DM_VK_UB_STATS", 0); if (ms <= 0) return;
     static uint64_t t0, f0; uint64_t now = now_ns(), f = vka_frame(); if (!t0) { t0 = now; f0 = f; return; }
@@ -1298,13 +1331,14 @@ static void ubs_tick(void) {
         (unsigned long long)stats97.copies,(unsigned long long)stats97.bytes,(unsigned long long)stats97.reasons[R97_NONE],
         (unsigned long long)stats97.reasons[R97_LAYOUT],(unsigned long long)stats97.reasons[R97_DYNAMIC],
         (unsigned long long)stats97.reasons[R97_POINTER],(unsigned long long)stats97.reasons[R97_FULL],(unsigned long long)stats97.variant);
+    if (diag98) report98(f, nf);
     memset(&stats97, 0, sizeof stats97);
     memset(&buffers96, 0, sizeof buffers96);
     g_ubs_n = g_ubs_bytes = g_ubs_memo = g_ubs_place = g_ubs_copy = g_ubs_ov_calls = g_ubs_ov_scan = g_ubs_inc = g_ubs_hz_skip = 0; memset(g_ubs_b, 0, sizeof g_ubs_b); t0 = now; f0 = f;
 }
 // Shared by the ordinary resolver and a verified full V83 span. The
 // deferred-write queue, ordering and shadow lifetime are identical.
-static int shadow96(uint64_t addr, uint64_t sz, VkDescriptorBufferInfo *bi) {
+static int shadow96(uint64_t addr, uint64_t sz, VkDescriptorBufferInfo *bi, int sample98) {
     // a shadow made earlier in this pass is reused while no update since touched its range and no other write was recorded (vka_ub_defer.h memo)
     uint64_t oth = vka_tex_gw_other();
     UB.q.m_hash = VKA_ENV("DM_VK_UBM_HASH", 1);   // (live: a slot made either way is checked whole by its key)
@@ -1315,9 +1349,15 @@ static int shadow96(uint64_t addr, uint64_t sz, VkDescriptorBufferInfo *bi) {
     // DM_VK_UB_INC (live, default 1): from the newest clean shadow of the same range in this pass, with the queue's updates over it (vka_ub_memo_prev), instead of
     // guest memory with every pending write over it applied in order (vka_tex_gw_read walks the whole pending list: Batman: Arkham Asylum, 2,500 shadows a frame over
     // a list of 130-300 entries, about a third of the replay's frame on the Retroid, 2026-12-03)
+    uint64_t begin98 = sample98 ? cntvct() : 0;
     int pi = VKA_ENV("DM_VK_UB_INC", 1) ? vka_ub_memo_prev(&UB.q, addr, sz, oth) : -1, clean;
     if (pi >= 0) { memcpy(s.ptr, UB.m_span[pi].ptr, (size_t)sz); ub_apply(addr, s.ptr, (size_t)sz); clean = 1; g_ubs_inc++; }
     else { clean = vka_tex_gw_read(addr, sz, s.ptr); if (!clean && !cpu_read(addr, s.ptr, (size_t)sz)) memset(s.ptr, 0, (size_t)sz); }
+    if (sample98) {
+        stats98.build += cntvct() - begin98;
+        ++stats98.builds;
+        stats98.incremental += pi >= 0;
+    }
     mi = vka_ub_memo_put(&UB.q, addr, sz, oth); UB.m_span[mi] = s; UB.q.m[mi].clean = clean;
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz}; return 1;
 }
@@ -1334,7 +1374,7 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     // Even a direct hit must respect deferred updates and the alignment rules below.
     if (UB.q.n && ub_overlaps(addr, run ? run : size)) {
         uint64_t sz = run && run < size ? run : size;
-        return shadow96(addr, sz, bi);
+        return shadow96(addr, sz, bi, 0);
     }
     if (run && (g_stage_fast ? v21_aligned(addr, o, V.ub_align) : !(o % V.ub_align) && !(addr % V.ub_align))) { g_ubs_place++; *bi = (VkDescriptorBufferInfo){b, o, run}; return 1; }
     g_ubs_copy++;   // DM_VK_UB_STATS
@@ -2156,7 +2196,12 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     ubo83_span *slot = &slots83[st][r[i].binding & 63u];
                     direct83 = ubo83_probe(slot, epoch83, r[i].addr, r[i].size, V.ub_range, V.ub_align, bi);
                     // Deferred updates must still build or reuse the current pass's shadow.
-                    if (direct83 && UB.q.n && ub_overlaps(r[i].addr, r[i].size)) {
+                    int probe98 = diag98 && g_prof && direct83 && UB.q.n && !st && r[i].size == 65536 &&
+                                  d->b.ubo[0][0].addr == r[i].addr && d->b.ubo[0][0].size == r[i].size;
+                    uint64_t begin98 = probe98 ? cntvct() : 0;
+                    int overlap = direct83 && UB.q.n && ub_overlaps(r[i].addr, r[i].size);
+                    if (probe98) { stats98.overlap += cntvct() - begin98; ++stats98.probes; }
+                    if (overlap) {
                         // Probe verified the entire range. If the map changed
                         // during the overlap scan, re-resolve as before.
                         shadow_hit96 = shortcut96 && !mode83 &&
@@ -2173,9 +2218,11 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 uint64_t before96 = g_ubs_n + g_ubs_copy;
                 // Only shrink new shadow requests. Keep the original range for
                 // hazard checks, direct bindings, virtual memory and instancing.
+                int trace98 = 0;
                 uint64_t span97 = r[i].size;
                 if (reach97 && shadow_hit96 && !st && span97 == 65536 &&
                     d->b.ubo[0][0].addr == r[i].addr && d->b.ubo[0][0].size == span97) {
+                    trace98 = diag98;
                     ++stats97.attempts;
                     if (!base97) ++stats97.variant;
                     else if (sh->cb97_binding != r[i].binding) ++stats97.reasons[R97_NONE];
@@ -2185,7 +2232,12 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                         if (reach97 == 1) span97 = sh->cb97_bytes;
                     }
                 }
-                int ok96 = shadow_hit96 ? shadow96(r[i].addr, span97, bi) : ubo_desc(r[i].addr, r[i].size, bi);
+                int ok96 = shadow_hit96 ? shadow96(r[i].addr, span97, bi, trace98 && g_prof) : ubo_desc(r[i].addr, r[i].size, bi);
+                if (trace98) {
+                    int blocked = !base97 && sh->cb97_binding == r[i].binding && sh->cb97_reason == R97_OK &&
+                                  sh->cb97_bytes && sh->cb97_bytes < span97;
+                    note98(&stats98, mask98, sh->key, ok96, ok96 && before96 != g_ubs_n + g_ubs_copy ? bi->range : 0, blocked);
+                }
                 if (shadow_hit96) ++buffers96.shortcut;
                 if (!ok96) {
                     *bi = V.null_desc ? (VkDescriptorBufferInfo){VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}
@@ -3906,6 +3958,7 @@ typedef struct {
     vka_layout *lay; vka_gkey *k; const vka_shader *fs;   // the pipeline layout, the pipeline key and the pixel shader (draw_key)
     VkPipeline p; int icand, ijoin, istart; VkBuffer i_ib; VkDeviceSize i_io; VkIndexType i_it; int64_t i_d; vka_span i_aa; uint32_t fbl_seen;   // draw_bind
     int restart, hd;   // draw_dyn
+    uint64_t scan98, prepared98;
 } draw_st;
 // The steps run once a draw, each from one place: always inlined, so draw_body costs what it did as one function (left to itself the compiler made most of them calls)
 #define DRAW_STEP static inline __attribute__((always_inline))
@@ -4083,6 +4136,7 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
     // BC alias writes a sampled texture needs are copied before the draw (PR #824)
     int images_pending = make_images(d, sh, 1);
     uint64_t start24 = g_img_trace24 && g_prof ? g_pt_last : 0;
+    if (diag98 && g_prof) c->scan98 = cntvct();
     uint64_t pending24 = g_img_trace24 && (images_pending || start24) ? cntvct() : 0;
     if (images_pending || vka_tex_bc_sync_any_pending()) {
         if (images_pending && make_sampled_images(sh, 1)) {   // (none without images_pending: make_images' test covers these bindings)
@@ -4092,6 +4146,7 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
         bc_sync_reads(sh, !images_pending && rp_keeps(rt, has_rt, sc, has_sc, d), "draw sampled texture");   // (images_pending: the pass ends below anyway, so its targets are copied too)
     }
     if (images_pending) { vka_rp_end(); make_images(d, sh, 0); }
+    if (diag98 && g_prof) c->prepared98 = cntvct();
     uint64_t resolved24 = pending24 ? cntvct() : 0;
 
     if (vka_rs_on()) rs_fetch_fix(sh, d);   // DM_RES_SCALE: a shader that fetches by pixel sees its 2D textures at one scale
@@ -4351,6 +4406,12 @@ DRAW_STEP int draw_key(const vka_dstate *d, vka_shader *const *sh, int mesh, VkP
 // The pipeline (made now for a draw whose result the game keeps), an instanced run joined or begun, the descriptor sets and the vertex input; 0 = not drawn
 DRAW_STEP int draw_bind(draw_st *c) {
     vka_dstate *d = c->d; const p_draw *dw = c->dw; const p_draw_idx *di = c->di; vka_shader **sh = c->sh; int mesh = c->mesh; int expand = c->expand; int tfc = c->tfc; uint64_t ind = c->ind; uint64_t mdi = c->mdi; vka_gkey *k = c->k; vka_layout *lay = c->lay; const vka_shader *fs = c->fs;
+    if (c->scan98 && g_pt_ph == 2) {
+        stats98.scan += c->scan98 - g_pt_last;
+        stats98.prepare += c->prepared98 - c->scan98;
+        stats98.rest += cntvct() - c->prepared98;
+        ++stats98.images;
+    }
     PT(3);
     if (!mesh) vin_build_kept(d, sh[0], k);
     PT(4);
@@ -4381,6 +4442,18 @@ DRAW_STEP int draw_bind(draw_st *c) {
         if (!DY.valid || !g_dyn_filter || DY.pipe != p) { vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); DY.pipe = p; VB.vin_stale = 1; }
     }
     if (vka_nan_on()) vka_nan_draw(mesh ? sh[7]->key : sh[0]->key, fs ? fs->key : 0);
+    // Overlapping reasons for keeping a full range. Never use these for binding.
+    uint64_t dry98 = 0, writes98 = 0, push98 = 0;
+    if (diag98) {
+        mask98 = (ijoin || (icand && g_ia.valid)) | (!!icand << 1) | (!!mesh << 2) |
+                 (!sh[0] << 3) | ((sh[0] && sh[0]->inst_bind) << 4) |
+                 ((sh[0] && vka_shader_is_variant(sh[0])) << 5) |
+                 (!!(k->vin_u | k->vin_s) << 6) |
+                 (!!(k->tex_u[DMSH_VK_STAGE_VS] | k->tex_s[DMSH_VK_STAGE_VS]) << 7);
+        dry98 = stats98.dry;
+        writes98 = g_ps[1];
+        push98 = g_ps[2];
+    }
     PT(5);
     int istart = 0; uint32_t i_wv = 0, i_wp = 0; int64_t i_d = 0; vka_span i_ta = {0}, i_aa = {0};
     if (V.fb_loop) vka_tex_fb_loop_take();   // feedback loops: from this draw's views only
@@ -4433,6 +4506,21 @@ DRAW_STEP int draw_bind(draw_st *c) {
     } else if (!bind_sets(d, sh, lay, VK_PIPELINE_BIND_POINT_GRAPHICS, NULL,
              reach97 && !mesh && !icand && sh[0] && !sh[0]->inst_bind && !vka_shader_is_variant(sh[0]) &&
              !(k->vin_u | k->vin_s | k->tex_u[DMSH_VK_STAGE_VS] | k->tex_s[DMSH_VK_STAGE_VS]))) { g_skipped++; return 0; }
+    if (diag98) {
+        if (ijoin) stats98.join += stats98.dry - dry98;
+        else if (istart) stats98.start += stats98.dry - dry98;
+        else stats98.solo += stats98.dry - dry98;
+        if (g_prof && g_pt_ph == 5) {
+            uint64_t total = cntvct() - g_pt_last;
+            uint64_t writes = g_ps[1] - writes98, push = g_ps[2] - push98;
+            uint64_t other = total > writes + push ? total - writes - push : 0;
+            ++stats98.sets;
+            stats98.writes += writes;
+            stats98.push += push;
+            stats98.other += other;
+            if (icand) stats98.candidate_other += other;
+        }
+    }
     PT(6);
     uint32_t fbl_seen = V.fb_loop ? vka_tex_fb_loop_take() : 0;   // the aspects this draw samples at an attached level of its own pass (vka_tex_desc.c view_of)
     if (!mesh && !ijoin) {
