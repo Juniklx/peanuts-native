@@ -15,6 +15,10 @@ code = r"""
 #include <vulkan/vulkan_core.h>
 #include "vka_ubo83.h"
 #include "vka_ground81.h"
+#include "vka_diag98.h"
+static counters98 stats98;
+static int diag98=1,g_prof=1;
+static uint64_t cntvct(void) { static uint64_t tick; return ++tick; }
 """
 code += mem[mem.index("typedef struct { uintptr_t lo, hi; VkDeviceMemory"):mem.index("static seg_t *g_sg;")]
 code += mem[mem.index("enum { NLC ="):mem.index("static __thread lcache")]
@@ -38,6 +42,9 @@ static struct { unsigned ub_range, ub_align; } V={65536,256};
 static int ub_overlaps(uint64_t a,uint64_t n) { return overlap && a<=0x3200 && a+n>0x3200; }
 static int fast(int st,uint64_t addr,uint64_t size,unsigned binding,unsigned elem,VkDescriptorBufferInfo *bi) {
     struct { uint64_t addr,size; unsigned binding,elem; } r[]={{addr,size,binding,elem}};
+    struct { struct { struct { uint64_t addr,size; } ubo[1][1]; } b; } state={0}, *d=&state;
+    d->b.ubo[0][0].addr=addr;
+    d->b.ubo[0][0].size=size;
     unsigned i=0;
 """
 code += draw[draw.index("            int direct83 = 0;"):draw.index("            if (!direct83) {",draw.index("            int direct83 = 0;"))]
