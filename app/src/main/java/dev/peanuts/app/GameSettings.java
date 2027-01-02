@@ -238,7 +238,7 @@ final class GameSettings {
         if (Fg45Defaults.eligible(id))
             speed.add(new Ui.Setting(a, "⚙", "FG shared optimizations", null)
                     .toggle(a, Prefs.sharedOptimizations(a, id), (b, on) -> Prefs.sharedOptimizations(a, id, on))
-                    .says("Experimental Vulkan and frame generation defaults on next launch", "Standard game defaults on next launch"));
+                    .says("Vulkan optimizations also apply with frame generation off. Restart the game to apply.", "Standard game defaults on next launch"));
         speed.add(track(recRows, Recommend.DRIVER, new Ui.Setting(a, "🎮", "GPU driver", v -> dev.peanuts.ui.DriverActivity.openForGame(a, g.titleId, g.name)).value(driverShort(a, id)).chevron(a)));   // the full GPU driver page, scoped to this game
 
         // ---- Game options: the profile's own switches ----
