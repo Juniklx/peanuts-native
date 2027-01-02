@@ -807,6 +807,7 @@ int vka_tex_gw_has(void);   // lock-free check whether any pending GPU writes ar
 uint64_t vka_tex_gw_seq(void);   // the newest GPU write's sequence number
 int vka_tex_gw_since(uint64_t addr, uint64_t n, uint64_t seq);   // a GPU write recorded after seq overlaps the range
 int vka_tex_gw_tbuf_pending(uint64_t addr, uint64_t n);   // 1 = such a write over [addr, addr + n) is not done yet: the CPU does not have its bytes
+int vka_tex_gw_overlay100(uint64_t addr, uint64_t n, void *out, uint64_t lo, uint64_t hi);
 int vka_tex_gw_overlay(uint64_t addr, uint64_t n, void *out);   // apply pending gw_t writes over guest bytes already read into out (vka_tex_gw.c)
 void vka_enc_report99(uint64_t frame);
 void vka_tex_gw_base99(uint64_t addr, uint64_t n, void *out);

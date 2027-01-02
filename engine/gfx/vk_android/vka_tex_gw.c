@@ -340,8 +340,10 @@ static void gw_put(const gw_t *w, uint8_t *c, uint64_t a, uint64_t lo, uint64_t 
         memcpy(c + (lo - a), w->data + (lo - w->lo), (size_t)(hi - lo));
     }
 }
-int vka_tex_gw_overlay(uint64_t addr, uint64_t n, void *out) {
-    if (!n || !atomic_load_explicit(&g_ngw_atom, memory_order_acquire) || !gwf_may_hit(&g_gwf, addr, n)) return 1;
+int vka_tex_gw_overlay100(uint64_t addr, uint64_t n, void *out, uint64_t hole_lo, uint64_t hole_hi) {
+    int hole = hole_lo != hole_hi;
+    if (hole && (!out || hole_lo < addr || hole_hi <= hole_lo || hole_hi - addr > n)) return 0;
+    if (!n || !atomic_load_explicit(&g_ngw_atom, memory_order_acquire) || !gwf_may_hit(&g_gwf, addr, n)) return !hole;
     pthread_mutex_lock(&g_tmu);
     { extern uint64_t g_ubs_ov_calls, g_ubs_ov_scan; g_ubs_ov_calls++; g_ubs_ov_scan += (uint64_t)g_ngw; }   // DM_VK_UB_STATS (vka_draw.c)
     uint64_t a = addr, b = a + n, done = vka_done(); uint8_t *c = out; int ok = 1;
@@ -365,8 +367,15 @@ int vka_tex_gw_overlay(uint64_t addr, uint64_t n, void *out) {
         if (!vksx_cover_add(&g_gwcov, lo, hi)) { ok = 0; break; }   // (out of memory: older writes would overwrite this one's bytes)
         if (vksx_covers(&g_gwcov, a, b)) break;
     }
+    // The coverage map is valid only while holding the GW lock. No gap
+    // can escape even if an update expired between the hint and this walk.
+    if (ok && hole) ok = vksx_covers(&g_gwcov, hole_lo, hole_hi);
     pthread_mutex_unlock(&g_tmu);
     return ok;
+}
+
+int vka_tex_gw_overlay(uint64_t addr, uint64_t n, void *out) {
+    return vka_tex_gw_overlay100(addr, n, out, 0, 0);
 }
 
 // Guest range [addr, addr + n) as the GPU sees it after the writes recorded so far (for a uniform buffer shadowed in scratch while inline updates are deferred in an open pass):

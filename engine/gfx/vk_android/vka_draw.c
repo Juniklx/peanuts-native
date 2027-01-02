@@ -75,6 +75,7 @@ static unsigned mask98;
 static counters98 stats98;
 static struct { uint64_t count, base, overlay, fallback, retries; } cb99;
 static inline uint64_t cntvct(void);
+#include "vka_cb100.h"
 static struct {
     uint64_t attempts, eligible, copies, bytes, reasons[R97_OK+1], variant;
 } stats97;
@@ -215,6 +216,8 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
     shortcut96 = VKA_ENV("DM_VK_UB_SHADOW_V96", 0) == 1;
     reach97 = shortcut96 ? VKA_ENV("DM_VK_CB_REACH_V97", 0) : 0;
+    mode100 = reach97 ? VKA_ENV("DM_VK_CB_GAPS_V100", 0) : 0;
+    if (mode100 != 1 && mode100 != 2) mode100 = 0;
     diag98 = reach97 && VKA_ENV("DM_VK_DIAG_V98", 0) == 1 && VKA_ENV("DM_VK_UB_STATS", 0) > 0;
     if (shortcut96) ubs_tick();   // Sample once per submission, not per draw.
     mode83 = vka_ubo83_begin(mode83, total83, hits83, fills83);
@@ -1293,6 +1296,13 @@ static void report98(unsigned long long frame, double nf) {
     counters98 *s = &stats98;
     vka_enc_report99(frame);
     double us = tick_us();
+#define N100(k) ((unsigned long long)cb100.k)
+    VLOG("FG-V100 CB3: frame=%llu mode=%d disabled=%d attempts=%llu direct=%llu partial=%llu full=%llu skipped_bytes=%llu small=%llu rejected=%llu remap=%llu checked=%llu mismatch=%llu samples=%llu base_us=%.2f overlay_us=%.2f",
+         frame, mode100, disabled100, N100(attempts), N100(direct), N100(partial), N100(full),
+         N100(skipped), N100(small), N100(rejected), N100(remap), N100(checked), N100(mismatch),
+         N100(samples), cb100.base*us, cb100.overlay*us);
+#undef N100
+    memset(&cb100, 0, sizeof cb100);
     VLOG("FG-V99 CB3: frame=%llu vs=5ee9a682fff60855 samples=%llu base_us=%.2f overlay_us=%.2f retries=%llu fallback_us=%.2f",
          frame, (unsigned long long)cb99.count, cb99.base*us, cb99.overlay*us,
          (unsigned long long)cb99.retries, cb99.fallback*us);
@@ -1344,7 +1354,7 @@ static void ubs_tick(void) {
 }
 // Shared by the ordinary resolver and a verified full V83 span. The
 // deferred-write queue, ordering and shadow lifetime are identical.
-static int shadow96(uint64_t addr, uint64_t sz, VkDescriptorBufferInfo *bi, int sample98) {
+static int shadow96(uint64_t addr, uint64_t sz, VkDescriptorBufferInfo *bi, int sample98, uint64_t gen100) {
     // a shadow made earlier in this pass is reused while no update since touched its range and no other write was recorded (vka_ub_defer.h memo)
     uint64_t oth = vka_tex_gw_other();
     UB.q.m_hash = VKA_ENV("DM_VK_UBM_HASH", 1);   // (live: a slot made either way is checked whole by its key)
@@ -1358,6 +1368,7 @@ static int shadow96(uint64_t addr, uint64_t sz, VkDescriptorBufferInfo *bi, int 
     uint64_t begin98 = sample98 ? cntvct() : 0;
     int pi = VKA_ENV("DM_VK_UB_INC", 1) ? vka_ub_memo_prev(&UB.q, addr, sz, oth) : -1, clean;
     if (pi >= 0) { memcpy(s.ptr, UB.m_span[pi].ptr, (size_t)sz); ub_apply(addr, s.ptr, (size_t)sz); clean = 1; g_ubs_inc++; }
+    else if (gen100 && sz == CB100_SIZE && read100(&UB.q, addr, s.ptr, epoch83, gen100, sample98)) clean = 1;
     else if (sample98 == 2) {
         uint64_t t = cntvct();
         vka_tex_gw_base99(addr, sz, s.ptr);
@@ -1395,7 +1406,7 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     // Even a direct hit must respect deferred updates and the alignment rules below.
     if (UB.q.n && ub_overlaps(addr, run ? run : size)) {
         uint64_t sz = run && run < size ? run : size;
-        return shadow96(addr, sz, bi, 0);
+        return shadow96(addr, sz, bi, 0, 0);
     }
     if (run && (g_stage_fast ? v21_aligned(addr, o, V.ub_align) : !(o % V.ub_align) && !(addr % V.ub_align))) { g_ubs_place++; *bi = (VkDescriptorBufferInfo){b, o, run}; return 1; }
     g_ubs_copy++;   // DM_VK_UB_STATS
@@ -2243,7 +2254,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 uint64_t span97 = r[i].size;
                 if (reach97 && shadow_hit96 && !st && span97 == 65536 &&
                     d->b.ubo[0][0].addr == r[i].addr && d->b.ubo[0][0].size == span97) {
-                    trace98 = diag98;
+                    trace98 = diag98 || mode100;
                     ++stats97.attempts;
                     if (!base97) ++stats97.variant;
                     else if (sh->cb97_binding != r[i].binding) ++stats97.reasons[R97_NONE];
@@ -2253,9 +2264,11 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                         if (reach97 == 1) span97 = sh->cb97_bytes;
                     }
                 }
-                int sample99 = trace98 && g_prof ? 1 + (sh->key == UINT64_C(0x5ee9a682fff60855) && span97 == 65536) : 0;
-                int ok96 = shadow_hit96 ? shadow96(r[i].addr, span97, bi, sample99) : ubo_desc(r[i].addr, r[i].size, bi);
-                if (trace98) {
+                int target100 = trace98 && span97 == CB100_SIZE && sh->key == UINT64_C(0x5ee9a682fff60855);
+                int sample99 = trace98 && diag98 && g_prof ? 1 + target100 : 0;
+                uint64_t gen100 = mode100 && target100 ? slots83[st][r[i].binding & 63u].gen : 0;
+                int ok96 = shadow_hit96 ? shadow96(r[i].addr, span97, bi, sample99, gen100) : ubo_desc(r[i].addr, r[i].size, bi);
+                if (trace98 && diag98) {
                     int blocked = !base97 && sh->cb97_binding == r[i].binding && sh->cb97_reason == R97_OK &&
                                   sh->cb97_bytes && sh->cb97_bytes < span97;
                     note98(&stats98, mask98, sh->key, ok96, ok96 && before96 != g_ubs_n + g_ubs_copy ? bi->range : 0, blocked);

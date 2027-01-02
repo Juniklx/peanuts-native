@@ -63,12 +63,14 @@ static int vka_tex_gw_overlay(uint64_t a,uint64_t n,void *out) { ub_apply(a,out,
 static int vka_tex_gw_read(uint64_t a,uint64_t n,void *out) {
     memset(out,other,n); ub_apply(a,out,n); return 1;
 }
+#define vka_tex_gw_overlay100(a,n,p,l,h) vka_tex_gw_overlay(a,n,p)
+#include "vka_cb100.h"
 """
 code += draw[draw.index('static int shadow96('):draw.index('// A uniform buffer: bound in place')]
 code += r"""
 static int ubo_desc(uint64_t a,uint64_t n,VkDescriptorBufferInfo *bi) {
     ++queries; assert(ub_overlaps(a,n));
-    return shadow96(a,n,bi,0);
+    return shadow96(a,n,bi,0,0);
 }
 static VkDescriptorBufferInfo bind(int st) {
     unsigned i=0;
