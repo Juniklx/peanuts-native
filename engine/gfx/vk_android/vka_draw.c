@@ -71,7 +71,8 @@ static struct {
 } buffers96;
 static int reach97;
 static int diag98;
-static int mode102;
+static int mode102, mode103;
+static struct { unsigned long long runs, images, reused, misses, normal; } stats103;
 static vka_stats102 stats102;
 static unsigned mask98;
 static counters98 stats98;
@@ -218,6 +219,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
     shortcut96 = VKA_ENV("DM_VK_UB_SHADOW_V96", 0) == 1;
     reach97 = shortcut96 ? VKA_ENV("DM_VK_CB_REACH_V97", 0) : 0;
+    mode103 = VKA_ENV("DM_VK_IMAGE_RUN_V103", 0) == 1;
     mode102 = VKA_ENV("DM_VK_BIND_PLAN_V102", 0);
     if (mode102 != 1 && mode102 != 2) mode102 = 0;
     mode100 = reach97 ? VKA_ENV("DM_VK_CB_GAPS_V100", 0) : 0;
@@ -1299,6 +1301,9 @@ static double tick_us(void);
 static void report98(unsigned long long frame, double nf) {
     counters98 *s = &stats98;
     vka_enc_report99(frame);
+    VLOG("FG-V103 images: frame=%llu mode=%d runs=%llu images=%llu reused=%llu misses=%llu normal=%llu",
+         frame, mode103, stats103.runs, stats103.images, stats103.reused, stats103.misses, stats103.normal);
+    memset(&stats103, 0, sizeof stats103);
     VLOG("FG-V102 bind: frame=%llu mode=%d disabled=%d vs=%llu fs=%llu records=%llu fallback=%llu checked=%llu mismatch=%llu",
          frame, mode102, stats102.disabled, (unsigned long long)stats102.used[0], (unsigned long long)stats102.used[1],
          (unsigned long long)stats102.records, (unsigned long long)stats102.fallback,
@@ -2155,6 +2160,42 @@ static struct {
 } cached63;
 // Per walk, never store the temporary descriptor in the texture memo.
 static struct { VkImageView view; VkFormat fmt; int id; unsigned binding; } g_native59;
+// V103. Replay thread only. Group consecutive combined descriptors, never their
+// payloads. The original resolver still validates each texture, sampler, map,
+// attachment and fence. Stop before UI substitutions and unsupported records.
+// A failed resolver is consumed once: resume in the generic view path.
+static inline int image_run103(int st, const vka_shader *sh, const vka_res *r, int n, int *miss) {
+    int j = 0;
+    unsigned reused = 0;
+    for (; j < n && g_w.n < VKA_DESC_MAX; ++j) {
+        const vka_res *b = r + j;
+        if (b->desc != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || b->what != VKA_R_TEX ||
+            b->tid <= 0 || b->elem || (st == 1 && b->dim == 1 && ui40_binding(sh->key, b->binding))) break;
+        uint64_t start = g_prof ? cntvct() : 0;
+        VkImageView v;
+        VkSampler s;
+        if (!vka_tex_img_samp_rec(b->tid, b->sid, g_cb, b->dim, g_bs_frame, g_bs_fence, &v, &s)) {
+            *miss = 1;
+            ++stats103.misses;
+            if (g_prof) g_ps[4] += cntvct() - start;
+            break;
+        }
+        if (g_class_nlog < 64) class_note(sh, st, b, b->tid, 0);
+        uint32_t k = g_w.n++;
+        VkDescriptorImageInfo *ii = &g_w.ii[k];
+        *ii = (VkDescriptorImageInfo){s, v, VK_IMAGE_LAYOUT_GENERAL};
+        if (g_prof) { g_ps[4] += cntvct() - start; ++g_ps[5]; }
+        VkWriteDescriptorSet *w = &g_w.w[k];
+        reused += write82_prepare(w, b->binding, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1);
+        w->pImageInfo = ii;
+        g_w.ad[k] = 0;
+        g_w.dim[k] = b->dim;
+    }
+    stats103.runs += j != 0;
+    stats103.images += j;
+    stats103.reused += reused;
+    return j;
+}
 static unsigned g_ground37_layout;
 static struct {
     scene_reads reads;
@@ -2198,6 +2239,8 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
     const unsigned diag = g_stage_fast ? g_stage_diag : 7u;
     // Keep the common contiguous UBO run out of the mixed resource switch.
     // A miss leaves i at the first unhandled resource for the original code.
+    int run103 = mode103 && st < 2 && !mode82 && !g_native59.view && !g_shrine36.mask &&
+                 !g_rtl_pass && !rs26.data && !tex_peek_any();
     int batch87 = retry84_enabled(block87) && epoch83 && st < 2 && g_stage_hot_v105 &&
                   !(diag & 3u) && !mode82 && !mode83;
     for (int i = 0; i < n; i++) {
@@ -2221,6 +2264,12 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             if (i == n) break;
         }
         if (g_w.n == VKA_DESC_MAX) { VRED_ONCE("more than %d descriptors in one draw", (int)VKA_DESC_MAX); return 0; }   // VKA_DESC_MAX
+        int miss103 = 0;
+        if (run103 && r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+            i += image_run103(st, sh, r + i, n - i, &miss103);
+            if (i == n) break;
+            if (g_w.n == VKA_DESC_MAX) { VRED_ONCE("more than %d descriptors in one draw", (int)VKA_DESC_MAX); return 0; }
+        }
         uint32_t k = g_w.n;
         VkWriteDescriptorSet *w = &g_w.w[k]; VkDescriptorBufferInfo *bi = &g_w.bi[k]; VkDescriptorImageInfo *ii = &g_w.ii[k];
         g_w.ad[k] = r[i].what == VKA_R_BUF ? r[i].addr : 0; g_w.dim[k] = r[i].dim;
@@ -2382,6 +2431,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             w->pBufferInfo = bi;
             break; }
         case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: case VK_DESCRIPTOR_TYPE_SAMPLER: case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
+            if (mode103 && st < 2 && r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) ++stats103.normal;
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; uint64_t ti_ = g_prof ? cntvct() : 0;
             VkImageView v = VK_NULL_HANDLE; VkSampler s = VK_NULL_HANDLE; VkImageLayout lay = VK_IMAGE_LAYOUT_GENERAL;
             if (g_native59.view && st == 1 && r[i].what == VKA_R_TEX &&
@@ -2411,7 +2461,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             }
             //
             // combined image+sampler descriptor memo fast path
-            if (r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && (r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG) && r[i].tid > 0 && !g_rtl_pass && !tex_peek_any()
+            if (!miss103 && r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && (r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG) && r[i].tid > 0 && !g_rtl_pass && !tex_peek_any()
                 && vka_tex_img_samp_rec(r[i].tid, r[i].sid, g_cb, r[i].dim, g_bs_frame, g_bs_fence, &v, &s)) {
                 if (g_class_nlog < 64) class_note(sh, st, &r[i], r[i].tid, 0);
                 if(st==1 && v && !storage && r[i].what==VKA_R_TEX && r[i].tid>0 &&
