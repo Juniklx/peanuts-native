@@ -147,8 +147,41 @@ static void *rec_alloc(uint32_t id, size_t n) {
 static uint64_t g_pub;        // the head published last
 static uint32_t g_batch = 4096;
 static uint64_t g_n_total;   // every call recorded, never reset (vka_enc_total: the instanced runs' "nothing recorded in between")
-static inline void rec_done(size_t n) { g_ph += n; g_n_calls++; g_n_total++; if (g_ph - g_pub >= g_batch) { g_pub = g_ph; publish(); } }
-static inline void flush_pub(void) { if (g_pub != g_ph) { g_pub = g_ph; publish(); } }
+// Replay only. A/B/B/A blocks of four diagnostic windows. Publish the
+// first batch of every part at the old threshold to preserve its startup.
+// No change to explicit settings or mandatory publication boundaries.
+static int trial107;
+static unsigned window107;
+static struct { unsigned long long small, large, forced, bytes; } pubs107;
+static inline int policy107(int mode, int manual) {
+    return !manual && (mode == 1 || mode == 2) ? mode : 0;
+}
+static inline uint32_t next107(int mode, unsigned window) {
+    unsigned block = (window / 4u) % 4u;
+    return mode == 2 || (mode == 1 && (block == 1 || block == 2)) ? 12288u : 4096u;
+}
+static inline void begin107(void) {
+    if (trial107) g_batch = 4096;
+}
+static inline void rec_done(size_t n) {
+    g_ph += n; g_n_calls++; g_n_total++;
+    if (g_ph - g_pub < g_batch) return;
+    if (trial107) {
+        if (g_batch == 4096) ++pubs107.small; else ++pubs107.large;
+        pubs107.bytes += g_ph - g_pub;
+        g_batch = next107(trial107, window107);
+    }
+    g_pub = g_ph;
+    publish();
+}
+static inline void flush_pub(void) {
+    if (g_pub != g_ph) {
+        if (trial107) { ++pubs107.forced; pubs107.bytes += g_ph - g_pub; }
+        g_pub = g_ph;
+        publish();
+    }
+    begin107();
+}
 
 // ---------- The records: each holds the call's arguments, pointers aimed at copies inside the record ----------
 #define CB_FIELD hdr h; VkCommandBuffer cb;
@@ -708,7 +741,7 @@ void vka_enc_sync(void) {
 // The replay thread starts recording cb (after vkBeginCommandBuffer): its calls go through the ring when DM_VK_ENC is on
 void vka_enc_start(VkCommandBuffer cb) {
     vka_enc_sync();
-    credit106 = 0;
+    credit106 = trial107 = 0;
     extern int vka_gp_active;
     if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up()) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
     // vka_enc_sync above established that the entire previous stream drained.
@@ -718,6 +751,8 @@ void vka_enc_start(VkCommandBuffer cb) {
     g_plan101 = g_pack99 && VKA_ENV("DM_VK_PUSH_PLAN_V101", 0) == 1;
     g_enc_single73 = VKA_ENV("DM_VK_ENC_SINGLE_V73", 0) != 0;
     { int bt = VKA_ENV("DM_VK_ENC_BATCH", 4096); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission
+    trial107 = policy107(VKA_ENV("DM_VK_BATCH_AB_V107", 0), VKA_ENV_STR("DM_VK_ENC_BATCH") != NULL);
+    begin107();
     { int us = VKA_ENV("DM_VK_ENC_SPIN", 200); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
     { int tb = VKA_ENV("DM_VK_ENC_TAIL", 16384); atomic_store_explicit(&g_tail_every, tb <= 0 ? 0 : tb > (1 << 20) ? (1u << 20) : (uint32_t)tb, memory_order_relaxed); }   // live: from this submission
     atomic_store(&g_ecb, cb);
@@ -771,6 +806,16 @@ void vka_enc_stats(char *b, size_t n, double frames) {   // per frame
 
 // Called by replay at the V98 interval boundary. No consumer-owned data.
 void vka_enc_report99(uint64_t frame) {
+    VLOG("FG-V107 batch: frame=%llu mode=%d window=%u target=%u small=%llu large=%llu forced=%llu bytes=%llu",
+         (unsigned long long)frame, trial107, window107, trial107 ? next107(trial107, window107) : g_batch,
+         pubs107.small, pubs107.large, pubs107.forced, pubs107.bytes);
+    memset(&pubs107, 0, sizeof pubs107);
+    if (trial107 == 1) {
+        // The interval can end after a submission has begun. Never delay an
+        // already pending short batch, and reset a long target on return to A.
+        ++window107;
+        if (next107(trial107, window107) == 4096) begin107();
+    }
     VLOG("FG-V106 ring: frame=%llu enabled=%d checks=%llu refresh=%llu waits=%llu wait_ns=%llu syncs=%llu sync_waits=%llu sync_ns=%llu",
          (unsigned long long)frame, credit106, ring106.checks, ring106.refresh, ring106.waits,
          ring106.wait_ns, ring106.syncs, ring106.sync_waits, ring106.sync_ns);

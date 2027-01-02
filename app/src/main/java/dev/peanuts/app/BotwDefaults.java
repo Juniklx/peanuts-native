@@ -16,6 +16,7 @@ final class BotwDefaults {
         "DM_VK_BOTW_UI_V43=3",
         "DM_VK_ENC_SINGLE_V73=1",
         "DM_VK_RING_CREDIT_V106=1",
+        "DM_VK_BATCH_AB_V107=1",
         "DM_VK_UBO_DIRECT_V74=1",
         "DM_VK_IMAGE_WALK_V75=1",
         // FG-V22 experiment for BOTW. Explicit overrides still win.
