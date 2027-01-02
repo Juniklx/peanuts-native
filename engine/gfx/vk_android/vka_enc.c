@@ -104,16 +104,40 @@ static inline void publish(void) {
     atomic_thread_fence(memory_order_seq_cst);   // the head before the encoder's sleep flag is read
     if (atomic_load(&g_csleep) && atomic_exchange(&g_csleep, 0)) { atomic_fetch_add(&g_cseq, 1); fwake(&g_cseq); }   // one wake a sleep (clearing a flag of the encoder's next sleep is safe: it read the sequence before setting it, and the bump follows)
 }
+// V106. Producer only. The consumer advances monotonically. A previously
+// acquired tail can underestimate free space, never grant a live byte.
+// Use absolute positions for both the padding record and the next command.
+static int credit106;
+static uint64_t safe106;
+static struct {
+    unsigned long long checks, refresh, waits, wait_ns, syncs, sync_waits, sync_ns;
+} ring106;
+static inline void reserve106(uint64_t end) {
+    if (!credit106) {
+        if (end - atomic_load_explicit(&g_tail, memory_order_acquire) > RING) wait_tail(end - RING);
+        return;
+    }
+    ++ring106.checks;
+    if (end - safe106 <= RING) return;
+    ++ring106.refresh;
+    safe106 = atomic_load_explicit(&g_tail, memory_order_acquire);
+    if (end - safe106 <= RING) return;
+    ++ring106.waits;
+    uint64_t start = mono_ns();
+    wait_tail(end - RING);
+    ring106.wait_ns += mono_ns() - start;
+    safe106 = atomic_load_explicit(&g_tail, memory_order_acquire);
+}
 // Room for a record of n bytes (8-byte multiple), contiguous in the ring
 static void *rec_alloc(uint32_t id, size_t n) {
     uint64_t pos = g_ph % RING;
     if (pos + n > RING) {   // a wrap record fills the rest of the ring
         uint64_t rest = RING - pos;
-        if (g_ph + rest - atomic_load_explicit(&g_tail, memory_order_acquire) > RING) wait_tail(g_ph + rest - RING);
+        reserve106(g_ph + rest);
         ((hdr *)(g_ring + pos))->id = E_WRAP; ((hdr *)(g_ring + pos))->size = (uint32_t)rest;
         g_ph += rest; pos = 0;
     }
-    if (g_ph + n - atomic_load_explicit(&g_tail, memory_order_acquire) > RING) wait_tail(g_ph + n - RING);
+    reserve106(g_ph + n);
     hdr *h = (hdr *)(g_ring + pos); h->id = id; h->size = (uint32_t)n;
     return h;
 }
@@ -671,13 +695,25 @@ static int up(void) {
 }
 void vka_enc_sync(void) {
     flush_pub();
-    if (g_ph != atomic_load_explicit(&g_tail, memory_order_acquire)) wait_tail(g_ph);
+    if (credit106) ++ring106.syncs;
+    if (g_ph != atomic_load_explicit(&g_tail, memory_order_acquire)) {
+        uint64_t start = credit106 ? mono_ns() : 0;
+        wait_tail(g_ph);
+        if (credit106) {
+            ++ring106.sync_waits;
+            ring106.sync_ns += mono_ns() - start;
+        }
+    }
 }
 // The replay thread starts recording cb (after vkBeginCommandBuffer): its calls go through the ring when DM_VK_ENC is on
 void vka_enc_start(VkCommandBuffer cb) {
     vka_enc_sync();
+    credit106 = 0;
     extern int vka_gp_active;
     if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up()) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
+    // vka_enc_sync above established that the entire previous stream drained.
+    safe106 = g_ph;
+    credit106 = VKA_ENV("DM_VK_RING_CREDIT_V106", 0) == 1;
     g_pack99 = VKA_ENV("DM_VK_PACK_V99", 0) == 1;
     g_plan101 = g_pack99 && VKA_ENV("DM_VK_PUSH_PLAN_V101", 0) == 1;
     g_enc_single73 = VKA_ENV("DM_VK_ENC_SINGLE_V73", 0) != 0;
@@ -735,6 +771,10 @@ void vka_enc_stats(char *b, size_t n, double frames) {   // per frame
 
 // Called by replay at the V98 interval boundary. No consumer-owned data.
 void vka_enc_report99(uint64_t frame) {
+    VLOG("FG-V106 ring: frame=%llu enabled=%d checks=%llu refresh=%llu waits=%llu wait_ns=%llu syncs=%llu sync_waits=%llu sync_ns=%llu",
+         (unsigned long long)frame, credit106, ring106.checks, ring106.refresh, ring106.waits,
+         ring106.wait_ns, ring106.syncs, ring106.sync_waits, ring106.sync_ns);
+    memset(&ring106, 0, sizeof ring106);
     VLOG("FG-V101 plan: frame=%llu enabled=%d hits=%llu created=%llu collisions=%llu unsupported=%llu entries=%llu extra_saved=%llu",
          (unsigned long long)frame, g_plan101, (unsigned long long)hits101, (unsigned long long)made101,
          (unsigned long long)full101, (unsigned long long)other101, (unsigned long long)entries101,
