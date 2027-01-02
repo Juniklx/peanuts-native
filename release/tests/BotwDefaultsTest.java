@@ -23,7 +23,8 @@ public final class BotwDefaultsTest {
         check("1".equals(m.get("DM_VK_CHUNK_BALANCE_V76")));
         check("1".equals(m.get("DM_VK_UBO_SPAN_V83")));
         check("1".equals(m.get("DM_VK_UB_SHADOW_V96")));
-        check("1".equals(m.get("DM_VK_CB_GAPS_V100")));
+        check("0".equals(m.get("DM_VK_CB_GAPS_V100")));
+        check("1".equals(m.get("DM_VK_PUSH_PLAN_V101")));
         check("1".equals(m.get("DM_VK_PACK_V99")));
         check("1".equals(m.get("DM_VK_DIAG_V98")));
         check("1".equals(m.get("DM_VK_CB_REACH_V97")));
@@ -51,10 +52,12 @@ public final class BotwDefaultsTest {
         check("1000".equals(m.get("DM_VK_PACE_LOG")));
         // Push deltas follow the driver's default. Mode and quality stay user-controlled.
         check(!m.containsKey("DM_VK_PUSH_DELTA") && !m.containsKey("DM_OPMODE"));
-        for (String key : new String[]{"DM_VK_ENC_SINGLE_V73","DM_VK_UBO_DIRECT_V74","DM_VK_IMAGE_WALK_V75","DM_VK_CHUNK_BALANCE_V76","DM_VK_INSTANCE_VS_V78","DM_VK_GROUND_BATCH_V79","DM_VK_UBO_SPAN_V83","DM_VK_UB_SHADOW_V96","DM_VK_CB_REACH_V97","DM_VK_DIAG_V98","DM_VK_PACK_V99","DM_VK_CB_GAPS_V100","DM_VK_UB_STATS","DM_VK_RGB_V92","DM_VK_SUPPORT_V93","DM_VK_HOT_V88","DM_VK_FOCUS_V89","DM_VK_PACE_LOG"}) {
+        for (String key : new String[]{"DM_VK_ENC_SINGLE_V73","DM_VK_UBO_DIRECT_V74","DM_VK_IMAGE_WALK_V75","DM_VK_CHUNK_BALANCE_V76","DM_VK_INSTANCE_VS_V78","DM_VK_GROUND_BATCH_V79","DM_VK_UBO_SPAN_V83","DM_VK_UB_SHADOW_V96","DM_VK_CB_REACH_V97","DM_VK_DIAG_V98","DM_VK_PACK_V99","DM_VK_PUSH_PLAN_V101","DM_VK_UB_STATS","DM_VK_RGB_V92","DM_VK_SUPPORT_V93","DM_VK_HOT_V88","DM_VK_FOCUS_V89","DM_VK_PACE_LOG"}) {
             env.add(key+"=0");
             check("0".equals(map(env).get(key)));
         }
+        env.add("DM_VK_CB_GAPS_V100=2");
+        check("2".equals(map(env).get("DM_VK_CB_GAPS_V100")));
         env.add("DM_VK_FG_IMG_TRACE=1");
         check("1".equals(map(env).get("DM_VK_FG_IMG_TRACE")));
         for(String key:new String[]{"DM_VK_BOTW_RECOVER_V31","DM_BOTW_FIXED_V30","DM_VK_BOTW_TRACE_V29","DM_VK_BOTW_REUSE_V28","DM_VK_BOTW_HALF_V27","DM_VK_FG_CLOCK_V24","DM_VK_POOL_BIND_MEMO","DM_VK_WALK_SIMPLE","DM_VK_STAGE_FAST","DM_VK_STAGE_HOT_V105","DM_VK_DRAW_ENV_SNAPSHOT","DM_VK_PSO_KEY_FAST","DM_VK_UI_FIX_V89","DM_VK_BC4_R8_V95","DM_VK_UI_ATLAS_2X_V96","DM_VK_UI_ATLAS_SECONDARY_V100","DM_LSFG_INPUT_COPY","DM_LSFG_PAIR_BARRIERS","DM_LSFG_REUSE_MOTION_SEED","DM_LSFG_SKIP_UNUSED_BETA"})

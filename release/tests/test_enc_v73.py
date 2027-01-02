@@ -10,10 +10,12 @@ code = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan_core.h>
+enum { RING_ROOM=4096 };
 #define A8(n) (((size_t)(n) + 7) & ~(size_t)7)
 typedef struct {
     VkCommandBuffer cb;
     VkPipelineBindPoint bp;
+    uint32_t values101;
     VkPipelineLayout l;
     uint32_t set, n;
     const VkWriteDescriptorSet *w;
@@ -36,7 +38,7 @@ static void receive(VkCommandBuffer cb,VkPipelineBindPoint bp,VkPipelineLayout l
     assert(!cb && bp==VK_PIPELINE_BIND_POINT_GRAPHICS && l==88 && set==3 && n<=32);
     memcpy(received,w,n*sizeof *w);
 }
-enum { E_vkCmdPushDescriptorSetKHR, RING_ROOM=4096 };
+enum { E_vkCmdPushDescriptorSetKHR };
 static struct { PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR; } R={receive};
 static void consume(const r_push *h) {
 #define C(T) const T *r = h

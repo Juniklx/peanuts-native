@@ -148,7 +148,7 @@ typedef struct { CB_FIELD VkBuffer b; VkDeviceSize o; uint32_t n, st; } r_ind;
 typedef struct { CB_FIELD VkBuffer b, cb2; VkDeviceSize o, o2; uint32_t n, st; } r_indc;   // an indirect-count draw: the records, the count, at most n records st bytes apart
 typedef struct { CB_FIELD uint32_t first, n; const void *p; } r_vps;   // viewports or scissors
 typedef struct { CB_FIELD uint32_t v[5]; float f[4]; } r_val;               // the one-value states
-typedef struct { CB_FIELD VkPipelineBindPoint bp; VkPipelineLayout l; uint32_t set, n; const VkWriteDescriptorSet *w; } r_push;
+typedef struct { CB_FIELD VkPipelineBindPoint bp; uint32_t values101; VkPipelineLayout l; uint32_t set, n; const VkWriteDescriptorSet *w; } r_push;
 typedef struct { CB_FIELD uint32_t nb, na; const VkVertexInputBindingDescription2EXT *b; const VkVertexInputAttributeDescription2EXT *a; } r_vin;
 typedef struct { CB_FIELD VkPipelineLayout l; VkShaderStageFlags st; uint32_t o, n; const void *p; } r_pc;
 typedef struct { CB_FIELD VkQueryPool qp; uint32_t q; VkQueryControlFlags f; } r_qry;   // query opcodes (#263)
@@ -394,28 +394,93 @@ static void expand99(VkWriteDescriptorSet *out, const packed99 *src, uint32_t n)
         out[i] = w;
     }
 }
+// Replay owns the table and publishes immutable headers through the existing
+// ring release/acquire. Never replace a slot: an older record can still use it.
+// Only the encoder accesses the pointed-to scratch, overwritten before each
+// driver call. No pipeline, set, texture or buffer handle is part of the key.
+enum { PLANS101 = 128, PROBES101 = 4 };
+typedef union { VkDescriptorImageInfo image; VkDescriptorBufferInfo buffer; VkBufferView view; } value101;
+static struct { value101 v[PUSH99_MAX]; uint8_t pad[RING_ROOM]; } scratch101;
+static struct { VkWriteDescriptorSet w[PUSH99_MAX]; uint8_t pad[RING_ROOM]; } headers101[PLANS101];
+static struct { uint32_t count; uint64_t key[PUSH99_MAX]; } plans101[PLANS101];
+static int g_plan101;
+static uint64_t hits101, made101, full101, other101, entries101;
+
+static const VkWriteDescriptorSet *plan101(const uint64_t *key, uint32_t n, uint32_t hash) {
+    unsigned start = (hash * 2654435761u) >> 25;
+    for (unsigned probe = 0; probe < PROBES101; ++probe) {
+        unsigned slot = (start + probe) % PLANS101;
+        VkWriteDescriptorSet *out = headers101[slot].w;
+        if (plans101[slot].count) {
+            if (plans101[slot].count != n || memcmp(plans101[slot].key, key, n * sizeof *key)) continue;
+            ++hits101;
+            return out;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            VkDescriptorType type = (VkDescriptorType)(key[i] >> 32);
+            VkWriteDescriptorSet w = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstBinding = (uint16_t)key[i], .dstArrayElement = (uint16_t)(key[i] >> 16),
+                .descriptorCount = 1, .descriptorType = type };
+            if (is_img(type)) w.pImageInfo = &scratch101.v[i].image;
+            else if (is_texel(type)) w.pTexelBufferView = &scratch101.v[i].view;
+            else w.pBufferInfo = &scratch101.v[i].buffer;
+            out[i] = w;
+        }
+        memcpy(plans101[slot].key, key, n * sizeof *key);
+        plans101[slot].count = n;
+        ++made101;
+        return out;
+    }
+    ++full101;
+    return NULL;
+}
+static void values101_copy(value101 *dst, const VkWriteDescriptorSet *w, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        if (is_img(w[i].descriptorType)) dst[i].image = *w[i].pImageInfo;
+        else if (is_texel(w[i].descriptorType)) dst[i].view = *w[i].pTexelBufferView;
+        else dst[i].buffer = *w[i].pBufferInfo;
+    }
+}
 static void VKAPI_CALL e_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet *w) {
     DIRECT(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w);
     size_t extra = A8(n * sizeof *w);
     int single = g_enc_single73;
+    int candidate = g_plan101 && single && n && n <= PUSH99_MAX && bp == VK_PIPELINE_BIND_POINT_GRAPHICS;
+    uint64_t key101[PUSH99_MAX];
+    uint32_t hash101 = n;
     for (uint32_t k = 0; k < n; k++) {
         size_t sz;
         if (w[k].pNext || !info_of(&w[k], &sz)) FALLBACK(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w);
         extra += A8(sz);
         single &= w[k].descriptorCount == 1;
+        if (candidate) {
+            if (!single || w[k].sType != VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET || w[k].dstSet ||
+                w[k].dstBinding > UINT16_MAX || w[k].dstArrayElement > UINT16_MAX ||
+                (uint32_t)w[k].descriptorType > VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
+                candidate = 0;
+            } else {
+                uint32_t pos = w[k].dstBinding | (w[k].dstArrayElement << 16);
+                key101[k] = pos | ((uint64_t)w[k].descriptorType << 32);
+                hash101 = hash101 * 33u + pos + 257u * (uint32_t)w[k].descriptorType;
+            }
+        }
     }
     if (g_pack99 && single && n && n <= PUSH99_MAX && bp == VK_PIPELINE_BIND_POINT_GRAPHICS) {
-        size_t packed_bytes = A8(n * sizeof(packed99));
+        const VkWriteDescriptorSet *headers = candidate ? plan101(key101, n, hash101) : NULL;
+        if (g_plan101 && !candidate) ++other101;
+        size_t packed_bytes = A8(n * (headers ? sizeof(value101) : sizeof(packed99)));
         BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, packed_bytes);
         r->bp = bp; r->l = l; r->set = set; r->n = n;
-        r->w = NULL; // local record tag, independent of later switch changes
-        pack99((void *)at, w, n);
+        r->values101 = headers != NULL;
+        r->w = headers;
+        if (headers) { values101_copy((void *)at, w, n); entries101 += n; }
+        else pack99((void *)at, w, n);
         ++calls99; entries99 += n; saved99 += extra - packed_bytes;
         END();
         return;
     }
     if (g_pack99) ++legacy99;
-    BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, extra); r->bp = bp; r->l = l; r->set = set; r->n = n;
+    BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, extra); r->values101 = 0; r->bp = bp; r->l = l; r->set = set; r->n = n;
     if (single) {
         r->w = (void *)at;
         enc_single73(at, w, n);
@@ -506,7 +571,10 @@ static void run(const hdr *h) {
     case E_vkCmdPushDescriptorSetKHR: {
         C(r_push);
         const VkWriteDescriptorSet *w = r->w;
-        if (!w) {
+        if (r->values101) {
+            const void *src = (const uint8_t *)r + A8(sizeof *r);
+            memcpy(scratch101.v, src, r->n * sizeof(value101));
+        } else if (!w) {
             // Encoder-only storage with the same driver overread room as the ring.
             static struct { VkWriteDescriptorSet w[PUSH99_MAX]; uint8_t pad[RING_ROOM]; } scratch;
             const void *src = (const uint8_t *)r + A8(sizeof *r);
@@ -611,6 +679,7 @@ void vka_enc_start(VkCommandBuffer cb) {
     extern int vka_gp_active;
     if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up()) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
     g_pack99 = VKA_ENV("DM_VK_PACK_V99", 0) == 1;
+    g_plan101 = g_pack99 && VKA_ENV("DM_VK_PUSH_PLAN_V101", 0) == 1;
     g_enc_single73 = VKA_ENV("DM_VK_ENC_SINGLE_V73", 0) != 0;
     { int bt = VKA_ENV("DM_VK_ENC_BATCH", 4096); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission
     { int us = VKA_ENV("DM_VK_ENC_SPIN", 200); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
@@ -666,6 +735,11 @@ void vka_enc_stats(char *b, size_t n, double frames) {   // per frame
 
 // Called by replay at the V98 interval boundary. No consumer-owned data.
 void vka_enc_report99(uint64_t frame) {
+    VLOG("FG-V101 plan: frame=%llu enabled=%d hits=%llu created=%llu collisions=%llu unsupported=%llu entries=%llu extra_saved=%llu",
+         (unsigned long long)frame, g_plan101, (unsigned long long)hits101, (unsigned long long)made101,
+         (unsigned long long)full101, (unsigned long long)other101, (unsigned long long)entries101,
+         (unsigned long long)(entries101 * (sizeof(packed99) - sizeof(value101))));
+    hits101 = made101 = full101 = other101 = entries101 = 0;
     VLOG("FG-V99 pack: frame=%llu enabled=%d calls=%llu entries=%llu ring_bytes_saved=%llu legacy=%llu",
          (unsigned long long)frame, g_pack99, (unsigned long long)calls99, (unsigned long long)entries99,
          (unsigned long long)saved99, (unsigned long long)legacy99);
