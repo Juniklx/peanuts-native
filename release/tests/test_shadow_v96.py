@@ -56,6 +56,10 @@ static int vka_scratch(uint64_t n,unsigned align,vka_span *s) {
     *s=(vka_span){(VkBuffer)2,used*65536u,arena[used]}; ++used;
     return 1;
 }
+static struct { uint64_t count, base, overlay, fallback, retries; } cb99;
+static int opaque;
+static void vka_tex_gw_base99(uint64_t a,uint64_t n,void *out) { memset(out,other,n); }
+static int vka_tex_gw_overlay(uint64_t a,uint64_t n,void *out) { ub_apply(a,out,n); return !opaque; }
 static int vka_tex_gw_read(uint64_t a,uint64_t n,void *out) {
     memset(out,other,n); ub_apply(a,out,n); return 1;
 }
@@ -150,6 +154,15 @@ int main(void) {
     shader.cb97_reason=R97_OK; assert(bind(1).range==65536);
     change=1; assert(bind(0).range==65536);
     reach97=0; assert(bind(0).range==65536);
+    reach97=1; base97=0; shader.key=UINT64_C(0x5ee9a682fff60855);
+    ++other;
+    VkDescriptorBufferInfo target=bind(0);
+    assert(cb99.count==1 && cb99.base==1 && cb99.overlay==1 && !cb99.retries);
+    assert(!memcmp(arena[target.offset/65536],expected,64));
+    assert(arena[target.offset/65536][65535]==other);
+    ++other; opaque=1; target=bind(0);
+    assert(cb99.count==2 && cb99.retries==1 && cb99.fallback==1);
+    for(int i=0;i<65536;++i) assert(!arena[target.offset/65536][i]);
     vka_ub_reset(&UB.q); reach97=1;
     assert(bind(0).range==65536 && bind(0).buffer==(VkBuffer)1);
     assert(stats98.attempts==stats97.attempts);

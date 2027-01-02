@@ -371,10 +371,14 @@ int vka_tex_gw_overlay(uint64_t addr, uint64_t n, void *out) {
 
 // Guest range [addr, addr + n) as the GPU sees it after the writes recorded so far (for a uniform buffer shadowed in scratch while inline updates are deferred in an open pass):
 // 1 = known and written to out (or, when out is NULL, known without reading), 0 = an uncompleted opaque write or a copy from a range with a pending write shows in [addr, addr + n) (newer writes do not cover all its bytes there)
+// Shared by the ordinary read and the sampled V99 phase timers.
+void vka_tex_gw_base99(uint64_t addr, uint64_t n, void *out) {
+    if (!vka_cpu_read_gpu(addr, n, out)) dm_guest_read_mapped(out, (uintptr_t)addr, (size_t)n);   // resolve virtual pool bytes
+}
 int vka_tex_gw_read(uint64_t addr, uint64_t n, void *out) {
     if (!n) return 1;
     if (out) {
-        if (!vka_cpu_read_gpu(addr, n, out)) dm_guest_read_mapped(out, (uintptr_t)addr, (size_t)n);   // resolve virtual pool bytes
+        vka_tex_gw_base99(addr, n, out);
     } else if (!vka_cpu_read_gpu(addr, n, NULL) && dm_guest_unmapped((uintptr_t)addr, n)) return 0;
     return vka_tex_gw_overlay(addr, n, out);
 }

@@ -73,6 +73,7 @@ static int reach97;
 static int diag98;
 static unsigned mask98;
 static counters98 stats98;
+static struct { uint64_t count, base, overlay, fallback, retries; } cb99;
 static inline uint64_t cntvct(void);
 static struct {
     uint64_t attempts, eligible, copies, bytes, reasons[R97_OK+1], variant;
@@ -1290,7 +1291,12 @@ uint64_t now_ns(void); uint64_t vka_frame(void);
 static double tick_us(void);
 static void report98(unsigned long long frame, double nf) {
     counters98 *s = &stats98;
+    vka_enc_report99(frame);
     double us = tick_us();
+    VLOG("FG-V99 CB3: frame=%llu vs=5ee9a682fff60855 samples=%llu base_us=%.2f overlay_us=%.2f retries=%llu fallback_us=%.2f",
+         frame, (unsigned long long)cb99.count, cb99.base*us, cb99.overlay*us,
+         (unsigned long long)cb99.retries, cb99.fallback*us);
+    memset(&cb99, 0, sizeof cb99);
 #define N98(x) ((unsigned long long)s->x)
     VLOG("FG-V98 CB3: frame=%llu frames=%.0f attempts=%llu copies=%llu bytes=%llu memo=%llu failed=%llu blocked_prefix=%llu overflow=%llu",
          frame, nf, N98(attempts), N98(copies), N98(bytes), N98(memo), N98(failed), N98(blocked), N98(overflow));
@@ -1352,6 +1358,21 @@ static int shadow96(uint64_t addr, uint64_t sz, VkDescriptorBufferInfo *bi, int 
     uint64_t begin98 = sample98 ? cntvct() : 0;
     int pi = VKA_ENV("DM_VK_UB_INC", 1) ? vka_ub_memo_prev(&UB.q, addr, sz, oth) : -1, clean;
     if (pi >= 0) { memcpy(s.ptr, UB.m_span[pi].ptr, (size_t)sz); ub_apply(addr, s.ptr, (size_t)sz); clean = 1; g_ubs_inc++; }
+    else if (sample98 == 2) {
+        uint64_t t = cntvct();
+        vka_tex_gw_base99(addr, sz, s.ptr);
+        uint64_t mid = cntvct();
+        clean = vka_tex_gw_overlay(addr, sz, s.ptr);
+        uint64_t end = cntvct();
+        ++cb99.count;
+        cb99.base += mid - t;
+        cb99.overlay += end - mid;
+        if (!clean) {
+            if (!cpu_read(addr, s.ptr, (size_t)sz)) memset(s.ptr, 0, (size_t)sz);
+            ++cb99.retries;
+            cb99.fallback += cntvct() - end;
+        }
+    }
     else { clean = vka_tex_gw_read(addr, sz, s.ptr); if (!clean && !cpu_read(addr, s.ptr, (size_t)sz)) memset(s.ptr, 0, (size_t)sz); }
     if (sample98) {
         stats98.build += cntvct() - begin98;
@@ -2232,7 +2253,8 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                         if (reach97 == 1) span97 = sh->cb97_bytes;
                     }
                 }
-                int ok96 = shadow_hit96 ? shadow96(r[i].addr, span97, bi, trace98 && g_prof) : ubo_desc(r[i].addr, r[i].size, bi);
+                int sample99 = trace98 && g_prof ? 1 + (sh->key == UINT64_C(0x5ee9a682fff60855) && span97 == 65536) : 0;
+                int ok96 = shadow_hit96 ? shadow96(r[i].addr, span97, bi, sample99) : ubo_desc(r[i].addr, r[i].size, bi);
                 if (trace98) {
                     int blocked = !base97 && sh->cb97_binding == r[i].binding && sh->cb97_reason == R97_OK &&
                                   sh->cb97_bytes && sh->cb97_bytes < span97;

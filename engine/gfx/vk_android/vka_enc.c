@@ -358,6 +358,42 @@ static void enc_single73(uint8_t *at, const VkWriteDescriptorSet *w, uint32_t n)
         out[k] = item;
     }
 }
+// V99: replay copies values only. The single encoder consumer expands
+// headers from the immutable ring record just before the driver call.
+enum { PUSH99_MAX = 32 };
+typedef struct {
+    VkDescriptorSet dst;
+    uint32_t binding, element;
+    VkDescriptorType type;
+    VkStructureType stype;
+    union { VkDescriptorImageInfo image; VkDescriptorBufferInfo buffer; VkBufferView view; } value;
+} packed99;
+static int g_pack99;
+static uint64_t calls99, entries99, saved99, legacy99;
+static void pack99(packed99 *dst, const VkWriteDescriptorSet *w, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        packed99 *p = dst + i;
+        p->dst = w[i].dstSet;
+        p->binding = w[i].dstBinding;
+        p->element = w[i].dstArrayElement;
+        p->type = w[i].descriptorType;
+        p->stype = w[i].sType;
+        if (is_img(p->type)) p->value.image = *w[i].pImageInfo;
+        else if (is_texel(p->type)) p->value.view = *w[i].pTexelBufferView;
+        else p->value.buffer = *w[i].pBufferInfo;
+    }
+}
+static void expand99(VkWriteDescriptorSet *out, const packed99 *src, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        const packed99 *p = src + i;
+        VkWriteDescriptorSet w = { .sType = p->stype, .dstSet = p->dst, .dstBinding = p->binding,
+            .dstArrayElement = p->element, .descriptorType = p->type, .descriptorCount = 1 };
+        if (is_img(p->type)) w.pImageInfo = &p->value.image;
+        else if (is_texel(p->type)) w.pTexelBufferView = &p->value.view;
+        else w.pBufferInfo = &p->value.buffer;
+        out[i] = w;
+    }
+}
 static void VKAPI_CALL e_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet *w) {
     DIRECT(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w);
     size_t extra = A8(n * sizeof *w);
@@ -368,6 +404,17 @@ static void VKAPI_CALL e_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelin
         extra += A8(sz);
         single &= w[k].descriptorCount == 1;
     }
+    if (g_pack99 && single && n && n <= PUSH99_MAX && bp == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+        size_t packed_bytes = A8(n * sizeof(packed99));
+        BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, packed_bytes);
+        r->bp = bp; r->l = l; r->set = set; r->n = n;
+        r->w = NULL; // local record tag, independent of later switch changes
+        pack99((void *)at, w, n);
+        ++calls99; entries99 += n; saved99 += extra - packed_bytes;
+        END();
+        return;
+    }
+    if (g_pack99) ++legacy99;
     BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, extra); r->bp = bp; r->l = l; r->set = set; r->n = n;
     if (single) {
         r->w = (void *)at;
@@ -456,7 +503,19 @@ static void run(const hdr *h) {
     case E_vkCmdSetPrimitiveRestartEnable: { C(r_val); R.vkCmdSetPrimitiveRestartEnable(r->cb, r->v[0]); break; }
     case E_vkCmdSetBlendConstants: { C(r_val); R.vkCmdSetBlendConstants(r->cb, r->f); break; }
     case E_vkCmdSetLineWidth: { C(r_val); R.vkCmdSetLineWidth(r->cb, r->f[0]); break; }
-    case E_vkCmdPushDescriptorSetKHR: { C(r_push); R.vkCmdPushDescriptorSetKHR(r->cb, r->bp, r->l, r->set, r->n, r->w); break; }
+    case E_vkCmdPushDescriptorSetKHR: {
+        C(r_push);
+        const VkWriteDescriptorSet *w = r->w;
+        if (!w) {
+            // Encoder-only storage with the same driver overread room as the ring.
+            static struct { VkWriteDescriptorSet w[PUSH99_MAX]; uint8_t pad[RING_ROOM]; } scratch;
+            const void *src = (const uint8_t *)r + A8(sizeof *r);
+            expand99(scratch.w, src, r->n);
+            w = scratch.w;
+        }
+        R.vkCmdPushDescriptorSetKHR(r->cb, r->bp, r->l, r->set, r->n, w);
+        break;
+    }
     case E_vkCmdSetVertexInputEXT: { C(r_vin); R.vkCmdSetVertexInputEXT(r->cb, r->nb, r->b, r->na, r->a); break; }
     case E_vkCmdPushConstants: { C(r_pc); R.vkCmdPushConstants(r->cb, r->l, r->st, r->o, r->n, r->p); break; }
     case E_vkCmdBeginQuery: { C(r_qry); R.vkCmdBeginQuery(r->cb, r->qp, r->q, r->f); break; }
@@ -551,6 +610,7 @@ void vka_enc_start(VkCommandBuffer cb) {
     vka_enc_sync();
     extern int vka_gp_active;
     if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up()) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
+    g_pack99 = VKA_ENV("DM_VK_PACK_V99", 0) == 1;
     g_enc_single73 = VKA_ENV("DM_VK_ENC_SINGLE_V73", 0) != 0;
     { int bt = VKA_ENV("DM_VK_ENC_BATCH", 4096); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission
     { int us = VKA_ENV("DM_VK_ENC_SPIN", 200); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
@@ -602,4 +662,12 @@ void vka_enc_stats(char *b, size_t n, double frames) {   // per frame
     snprintf(b, n, "command encoder per frame: %.0f calls (%.0f made directly to keep order), busy %.2f ms; the replay thread waited %.2f ms (%.1f times)", g_n_calls / frames, g_n_direct / frames,
              atomic_exchange(&g_busy_ns, 0) / 1e6 / frames, g_wait_ns / 1e6 / frames, g_n_waits / frames);
     g_n_calls = g_n_direct = g_n_waits = g_wait_ns = 0;
+}
+
+// Called by replay at the V98 interval boundary. No consumer-owned data.
+void vka_enc_report99(uint64_t frame) {
+    VLOG("FG-V99 pack: frame=%llu enabled=%d calls=%llu entries=%llu ring_bytes_saved=%llu legacy=%llu",
+         (unsigned long long)frame, g_pack99, (unsigned long long)calls99, (unsigned long long)entries99,
+         (unsigned long long)saved99, (unsigned long long)legacy99);
+    calls99 = entries99 = saved99 = legacy99 = 0;
 }
