@@ -620,6 +620,7 @@ typedef struct vka_shader {
     uint8_t idecl_views;                // its idecl formats are also the views of those images (DM_VK_IMG_DECL); without, idecl only tells img_retype what each access is
     uint8_t rs_fetch;                   // it reads the support buffer's render_scale[1 + i] (a fetch by pixel or a size query of a 2D texture: vka_resscale.h vkrs_spv_scan), read only while DM_RES_SCALE is on
     unsigned cb97_binding, cb97_bytes, cb97_reason; // immutable after initial VS creation
+    vka_plan102 *plan102; // owned by the published library shader
 } vka_shader;
 // An instanced variant's key (vka_draw.c's instanced runs): its base shader's key XOR this. It is no key of the shader library, and the variant depends on the uniform
 // binding it was made for, which a pipeline key does not record: the prewarm list records the base key and the binding instead (pwrec.inst)

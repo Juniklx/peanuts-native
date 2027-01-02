@@ -1,6 +1,7 @@
 // The binding walker (vka_bind.h): nvn_mtl.m encode_args' sources for each binding kind, written once for the Vulkan replay and its Mac test
 #include "vka_bind.h"
 #include <stdarg.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -310,4 +311,132 @@ void vka_drv_fill(const vka_bstate *s, int st, int bank, int pool, uint8_t *d) {
 void vka_support_fill(uint8_t *d, size_t n) {
     memset(d, 0, n);
     for (size_t o = 192; o + 4 <= n && o < 192 + 16 * 73; o += 16) { const float one = 1.0f; memcpy(d + o, &one, 4); }   // render_scale[73] (nvn_mtl.m support_buf)
+}
+
+// V102. Only decode single-element bindings whose values can be obtained
+// from the current draw state without calling the guest memory reader.
+enum { MAX102 = 32, UBO102, SSBO102, TEX102, TBUF102, IMG102 };
+typedef struct {
+    uint16_t binding, reg;
+    uint8_t desc, flags, dim, op, index;
+} op102;
+struct vka_plan102 {
+    const dmsh_vk_entry *entry;
+    const dmsh_vk_bind *source;
+    unsigned count, n, pool;
+    int stage;
+    op102 ops[];
+};
+
+vka_plan102 *vka_prepare102(const dmsh_vk_entry *e, const dmsh_vk_bind *bs) {
+    if (!e || !bs || !e->bind_count || e->bind_count > MAX102 ||
+        (e->stage != DMSH_VK_STAGE_VS && e->stage != DMSH_VK_STAGE_FS)) return NULL;
+    op102 ops[MAX102];
+    unsigned n = 0, pool = 0;
+    for (unsigned i = 0; i < e->bind_count; ++i) {
+        const dmsh_vk_bind *b = bs + i;
+        if (b->kind == DMSH_VK_KIND_UNKNOWN) return NULL;
+        if (b->set == DMSH_VK_SET_POOL || b->kind == DMSH_VK_KIND_TEX_POOL || b->kind == DMSH_VK_KIND_SAMP_POOL) {
+            pool = VKA_POOL_READS;
+            continue;
+        }
+        if (b->count > 1 || (b->flags & VKA_BF_TABPOOL)) return NULL;
+        int reg = b->reg;
+        int slot = reg >= 0 && !(b->flags & DMSH_VK_BF_NOSLOT);
+        unsigned op = VKA_R_NULL;
+        switch (b->kind) {
+        case DMSH_VK_KIND_C1: op = VKA_R_C1; break;
+        case DMSH_VK_KIND_SUPPORT: op = VKA_R_SUPPORT; break;
+        case DMSH_VK_KIND_DRVCB: op = VKA_R_DRV; break;
+        case DMSH_VK_KIND_CBUF: case DMSH_VK_KIND_UBO_PTR: case DMSH_VK_KIND_SBUF:
+            if (slot && reg < 16) op = b->kind == DMSH_VK_KIND_SBUF ? SSBO102 : UBO102;
+            break;
+        case DMSH_VK_KIND_TEX:
+            if (b->skind && b->skind != DMSH_VK_KIND_SAMP_TEX && b->skind != DMSH_VK_KIND_SAMP &&
+                b->skind != DMSH_VK_KIND_SAMP_ID) return NULL;
+            if (slot) op = TEX102;
+            break;
+        case DMSH_VK_KIND_TBUF: if (slot) op = TBUF102; break;
+        case DMSH_VK_KIND_IMG: if (slot && reg < 32) op = IMG102; break;
+        default: return NULL;
+        }
+        ops[n++] = (op102){b->binding, (uint16_t)reg, b->desc, b->flags, b->dim, (uint8_t)op, (uint8_t)i};
+    }
+    if (!n) return NULL;
+    vka_plan102 *p = malloc(sizeof *p + n * sizeof *ops);
+    if (!p) return NULL;
+    p->entry = e; p->source = bs; p->count = e->bind_count;
+    p->stage = vka_nvn_stage(e->stage); p->n = n; p->pool = pool;
+    memcpy(p->ops, ops, n * sizeof *ops);
+    return p;
+}
+
+static int resolve102(const vka_plan102 *p, const vka_bstate *s, int st,
+                      uint32_t align, uint64_t dev_align, vka_res *out) {
+    for (unsigned i = 0; i < p->n; ++i) {
+        const op102 *op = p->ops + i;
+        vka_res r = {VKA_R_NULL, op->desc, op->flags, op->dim, op->binding, 0, 0, 0, 0, 0, 0};
+        if (op->op == UBO102 || op->op == SSBO102) {
+            const vka_range *u = op->op == UBO102 ? &s->ubo[st][op->reg] : &s->ssbo[st][op->reg];
+            if (u->addr) {
+                r.what = VKA_R_BUF; r.addr = u->addr; r.size = u->size;
+                if (r.desc == 7) {
+                    if (align) {
+                        uint64_t delta = r.addr & (align - 1);
+                        r.addr -= delta;
+                        if (r.size) r.size += delta;
+                    } else if (dev_align && (r.addr & (dev_align - 1))) return 0;
+                }
+            }
+        } else if (op->op == TEX102 || op->op == TBUF102) {
+            r.tid = ubo_tex_id(s, (uint32_t)vka_tex_slot(s, st, op->reg));
+            if (r.tid) {
+                r.what = op->op == TEX102 ? VKA_R_TEX : VKA_R_TBUF;
+                const dmsh_vk_bind *b = p->source + op->index;
+                if (op->op == TEX102 && b->skind) r.sid = samp_of(s, st, b, 0, NULL, NULL);
+            }
+        } else if (op->op == IMG102) {
+            r.tid = ubo_tex_id(s, (uint32_t)s->img[st][op->reg]);
+            if (r.tid) r.what = VKA_R_IMG;
+        } else {
+            r.what = op->op;
+            if (r.what == VKA_R_DRV) r.bank = (int16_t)op->reg;
+        }
+        out[i] = r;
+    }
+    return 1;
+}
+
+static int equal102(const vka_res *a, const vka_res *b) {
+    return a->what == b->what && a->desc == b->desc && a->flags == b->flags &&
+           a->dim == b->dim && a->binding == b->binding && a->elem == b->elem &&
+           a->bank == b->bank && a->addr == b->addr && a->size == b->size &&
+           a->tid == b->tid && a->sid == b->sid;
+}
+
+// Replay only. Return zero for the caller to run V23 with its normal error
+// handling. No partially resolved state or counters are committed on failure.
+int vka_try102(const vka_plan102 *p, const vka_bstate *s, int st, const dmsh_vk_entry *e,
+               const dmsh_vk_bind *bs, uint32_t align, uint64_t dev_align, vka_res *out,
+               int max, int *pool, int mode, vka_stats102 *stats) {
+    if (!p || p->entry != e || p->source != bs || st != p->stage || e->bind_count != p->count ||
+        max < (int)p->n || stats->disabled) { ++stats->fallback; return 0; }
+    if (!resolve102(p, s, st, align, dev_align, out)) { ++stats->fallback; return 0; }
+    uint64_t seq = stats->seq++;
+    if (mode == 2 || seq < 32 || !(seq % 1021)) {
+        ++stats->checked;
+        vka_res ref[MAX102];
+        int pool_ref = 0;
+        uint64_t direct = 0;
+        char why[128];
+        int n = vka_walk_v23(s, st, e, bs, align, dev_align, NULL, NULL, ref, MAX102,
+                             &pool_ref, why, sizeof why, &direct);
+        int same = n == (int)p->n && pool_ref == (int)p->pool && direct == p->n;
+        for (int i = 0; same && i < n; ++i) same = equal102(out+i, ref+i);
+        if (!same) { stats->disabled = 1; ++stats->mismatch; ++stats->fallback; return 0; }
+    }
+    *pool |= p->pool;
+    ++stats->used[st];
+    stats->records += p->n;
+    return (int)p->n;
 }

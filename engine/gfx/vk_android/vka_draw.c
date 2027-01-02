@@ -71,6 +71,8 @@ static struct {
 } buffers96;
 static int reach97;
 static int diag98;
+static int mode102;
+static vka_stats102 stats102;
 static unsigned mask98;
 static counters98 stats98;
 static struct { uint64_t count, base, overlay, fallback, retries; } cb99;
@@ -216,6 +218,8 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
     shortcut96 = VKA_ENV("DM_VK_UB_SHADOW_V96", 0) == 1;
     reach97 = shortcut96 ? VKA_ENV("DM_VK_CB_REACH_V97", 0) : 0;
+    mode102 = VKA_ENV("DM_VK_BIND_PLAN_V102", 0);
+    if (mode102 != 1 && mode102 != 2) mode102 = 0;
     mode100 = reach97 ? VKA_ENV("DM_VK_CB_GAPS_V100", 0) : 0;
     if (mode100 != 1 && mode100 != 2) mode100 = 0;
     diag98 = reach97 && VKA_ENV("DM_VK_DIAG_V98", 0) == 1 && VKA_ENV("DM_VK_UB_STATS", 0) > 0;
@@ -1295,6 +1299,11 @@ static double tick_us(void);
 static void report98(unsigned long long frame, double nf) {
     counters98 *s = &stats98;
     vka_enc_report99(frame);
+    VLOG("FG-V102 bind: frame=%llu mode=%d disabled=%d vs=%llu fs=%llu records=%llu fallback=%llu checked=%llu mismatch=%llu",
+         frame, mode102, stats102.disabled, (unsigned long long)stats102.used[0], (unsigned long long)stats102.used[1],
+         (unsigned long long)stats102.records, (unsigned long long)stats102.fallback,
+         (unsigned long long)stats102.checked, (unsigned long long)stats102.mismatch);
+    stats102 = (vka_stats102){.seq=stats102.seq, .disabled=stats102.disabled};
     double us = tick_us();
 #define N100(k) ((unsigned long long)cb100.k)
     VLOG("FG-V100 CB3: frame=%llu mode=%d disabled=%d attempts=%llu direct=%llu partial=%llu full=%llu skipped_bytes=%llu small=%llu rejected=%llu remap=%llu checked=%llu mismatch=%llu samples=%llu base_us=%.2f overlay_us=%.2f",
@@ -2518,7 +2527,11 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0;
         if (!s) { g_images75[st].indexed = g_images75[st].count = 0; continue; }
-        g_wk.n[st] = vka_walk_v23(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_DESC_MAX /* PEANUTS */, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st],
+        if (mode102 && g_simple_v23 && st < 2 && !s->memu && !vka_shader_is_variant(s))
+            g_wk.n[st] = vka_try102(s->plan102, &d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align,
+                                     g_wk.r[st], VKA_DESC_MAX, &g_wk.pool[st], mode102, &stats102);
+        if (g_wk.n[st]) g_simple_count_v23 += (unsigned)g_wk.n[st];
+        else g_wk.n[st] = vka_walk_v23(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_DESC_MAX /* PEANUTS */, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st],
                                    g_simple_v23 ? &g_simple_count_v23 : NULL);
         if (g_wk.n[st] > 0) g_walk_count_v23 += (unsigned)g_wk.n[st];
         image_walk75 *x = &g_images75[st];

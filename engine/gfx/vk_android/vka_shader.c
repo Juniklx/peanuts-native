@@ -1269,9 +1269,12 @@ vka_shader *vka_shader_make(const vka_shlib *L, uint64_t key) {
         s->bad = 1;
         static _Atomic int n; if (atomic_fetch_add(&n, 1) < 64) VRED("shader %016llx (%s): %s; its draws are skipped", (unsigned long long)key, e ? stage_name(e->stage) : "?", why);
     }
+    // Existing prewarm workers can prepare this before the first draw.
+    if (!why && VKA_ENV("DM_VK_BIND_PLAN_V102", 0) > 0)
+        s->plan102 = vka_prepare102(s->e, s->b);
     pthread_mutex_lock(&g_mu);
     h = sh_find(key, L);
-    if (h) { if (s->mods[0]) vk.vkDestroyShaderModule(V.dev, s->mods[0], NULL); free(s); s = h->sh; }   // another thread made it meanwhile
+    if (h) { if (s->mods[0]) vk.vkDestroyShaderModule(V.dev, s->mods[0], NULL); free(s->plan102); free(s); s = h->sh; }   // another thread made it meanwhile
     else sh_put(key, L, s);
     pthread_mutex_unlock(&g_mu);
     return s->bad ? NULL : s;
