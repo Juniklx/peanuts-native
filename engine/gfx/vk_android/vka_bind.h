@@ -94,13 +94,33 @@ uint64_t vka_tex_slot(const vka_bstate *s, int nvn_stage, unsigned reg);
 // The support buffer's contents; n bytes
 void vka_support_fill(uint8_t *d, size_t n);
 
+enum { IMAGE_WALK_LIMIT = 64 };
+typedef struct {
+    int indexed, count, writes, rw_image;
+    uint8_t slot[IMAGE_WALK_LIMIT];
+} image_walk75;
+static inline void image_index75(image_walk75 *x, const vka_res *r, int n, int enabled) {
+    x->indexed = enabled && n > 0 && n <= IMAGE_WALK_LIMIT;
+    x->count = n;
+    if (!x->indexed) return;
+    x->count = x->writes = x->rw_image = 0;
+    for (int i = 0; i < n; ++i) {
+        int rw = r[i].flags & (DMSH_VK_BF_RW | DMSH_VK_BF_ATOMIC);
+        if (rw || r[i].what == VKA_R_GMEM_LOG) x->writes = 1;
+        if (r[i].what == VKA_R_IMG && rw && r[i].tid > 0) x->rw_image = 1;
+        if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG || r[i].what == VKA_R_TBUF) && r[i].tid)
+            x->slot[x->count++] = (uint8_t)i;
+    }
+}
+
 // Prepared before publishing a library shader. No per-draw handles or addresses.
 typedef struct vka_plan102 vka_plan102;
 typedef struct {
     uint64_t seq, used[2], records, checked, fallback, mismatch;
+    uint64_t fused, skipped_records, fused_checked, index_mismatch;
     int disabled;
 } vka_stats102;
 vka_plan102 *vka_prepare102(const dmsh_vk_entry *e, const dmsh_vk_bind *bs);
 int vka_try102(const vka_plan102 *p, const vka_bstate *s, int st, const dmsh_vk_entry *e,
                const dmsh_vk_bind *bs, uint32_t align, uint64_t dev_align, vka_res *out,
-               int max, int *pool, int mode, vka_stats102 *stats);
+               int max, int *pool, int mode, vka_stats102 *stats, image_walk75 *images);

@@ -324,13 +324,15 @@ struct vka_plan102 {
     const dmsh_vk_entry *entry;
     const dmsh_vk_bind *source;
     unsigned count, n, pool;
-    int stage;
+    int stage, writes;
     op102 ops[];
 };
 
 vka_plan102 *vka_prepare102(const dmsh_vk_entry *e, const dmsh_vk_bind *bs) {
     if (!e || !bs || !e->bind_count || e->bind_count > MAX102 ||
         (e->stage != DMSH_VK_STAGE_VS && e->stage != DMSH_VK_STAGE_FS)) return NULL;
+    _Static_assert((int)MAX102 <= (int)IMAGE_WALK_LIMIT, "V105 image capacity");
+    int writes = 0;
     op102 ops[MAX102];
     unsigned n = 0, pool = 0;
     for (unsigned i = 0; i < e->bind_count; ++i) {
@@ -360,19 +362,27 @@ vka_plan102 *vka_prepare102(const dmsh_vk_entry *e, const dmsh_vk_bind *bs) {
         case DMSH_VK_KIND_IMG: if (slot && reg < 32) op = IMG102; break;
         default: return NULL;
         }
+        // No GMEM_LOG is accepted here. The V75 write hazard includes null slots.
+        if (b->flags & (DMSH_VK_BF_RW | DMSH_VK_BF_ATOMIC)) writes = 1;
         ops[n++] = (op102){b->binding, (uint16_t)reg, b->desc, b->flags, b->dim, (uint8_t)op, (uint8_t)i};
     }
     if (!n) return NULL;
     vka_plan102 *p = malloc(sizeof *p + n * sizeof *ops);
     if (!p) return NULL;
     p->entry = e; p->source = bs; p->count = e->bind_count;
+    p->writes = writes;
     p->stage = vka_nvn_stage(e->stage); p->n = n; p->pool = pool;
     memcpy(p->ops, ops, n * sizeof *ops);
     return p;
 }
 
 static int resolve102(const vka_plan102 *p, const vka_bstate *s, int st,
-                      uint32_t align, uint64_t dev_align, vka_res *out) {
+                      uint32_t align, uint64_t dev_align, vka_res *out, image_walk75 *images) {
+    if (images) {
+        images->indexed = 1;
+        images->count = images->rw_image = 0;
+        images->writes = p->writes;
+    }
     for (unsigned i = 0; i < p->n; ++i) {
         const op102 *op = p->ops + i;
         vka_res r = {VKA_R_NULL, op->desc, op->flags, op->dim, op->binding, 0, 0, 0, 0, 0, 0};
@@ -391,13 +401,20 @@ static int resolve102(const vka_plan102 *p, const vka_bstate *s, int st,
         } else if (op->op == TEX102 || op->op == TBUF102) {
             r.tid = ubo_tex_id(s, (uint32_t)vka_tex_slot(s, st, op->reg));
             if (r.tid) {
+                if (images) images->slot[images->count++] = (uint8_t)i;
                 r.what = op->op == TEX102 ? VKA_R_TEX : VKA_R_TBUF;
                 const dmsh_vk_bind *b = p->source + op->index;
                 if (op->op == TEX102 && b->skind) r.sid = samp_of(s, st, b, 0, NULL, NULL);
             }
         } else if (op->op == IMG102) {
             r.tid = ubo_tex_id(s, (uint32_t)s->img[st][op->reg]);
-            if (r.tid) r.what = VKA_R_IMG;
+            if (r.tid) {
+                r.what = VKA_R_IMG;
+                if (images) {
+                    images->slot[images->count++] = (uint8_t)i;
+                    if (r.tid > 0 && (r.flags & (DMSH_VK_BF_RW | DMSH_VK_BF_ATOMIC))) images->rw_image = 1;
+                }
+            }
         } else {
             r.what = op->op;
             if (r.what == VKA_R_DRV) r.bank = (int16_t)op->reg;
@@ -415,13 +432,14 @@ static int equal102(const vka_res *a, const vka_res *b) {
 }
 
 // Replay only. Return zero for the caller to run V23 with its normal error
-// handling. No partially resolved state or counters are committed on failure.
+// handling. Both out and images are scratch, valid only for a positive return.
+// The caller rebuilds both on every fallback, including a partial resolve.
 int vka_try102(const vka_plan102 *p, const vka_bstate *s, int st, const dmsh_vk_entry *e,
                const dmsh_vk_bind *bs, uint32_t align, uint64_t dev_align, vka_res *out,
-               int max, int *pool, int mode, vka_stats102 *stats) {
+               int max, int *pool, int mode, vka_stats102 *stats, image_walk75 *images) {
     if (!p || p->entry != e || p->source != bs || st != p->stage || e->bind_count != p->count ||
         max < (int)p->n || stats->disabled) { ++stats->fallback; return 0; }
-    if (!resolve102(p, s, st, align, dev_align, out)) { ++stats->fallback; return 0; }
+    if (!resolve102(p, s, st, align, dev_align, out, images)) { ++stats->fallback; return 0; }
     uint64_t seq = stats->seq++;
     if (mode == 2 || seq < 32 || !(seq % 1021)) {
         ++stats->checked;
@@ -433,8 +451,18 @@ int vka_try102(const vka_plan102 *p, const vka_bstate *s, int st, const dmsh_vk_
                              &pool_ref, why, sizeof why, &direct);
         int same = n == (int)p->n && pool_ref == (int)p->pool && direct == p->n;
         for (int i = 0; same && i < n; ++i) same = equal102(out+i, ref+i);
+        if (same && images) {
+            image_walk75 expected;
+            image_index75(&expected, ref, n, 1);
+            ++stats->fused_checked;
+            same = images->indexed == expected.indexed && images->count == expected.count &&
+                   images->writes == expected.writes && images->rw_image == expected.rw_image &&
+                   !memcmp(images->slot, expected.slot, (size_t)expected.count);
+            if (!same) ++stats->index_mismatch;
+        }
         if (!same) { stats->disabled = 1; ++stats->mismatch; ++stats->fallback; return 0; }
     }
+    if (images) { ++stats->fused; stats->skipped_records += p->n; }
     *pool |= p->pool;
     ++stats->used[st];
     stats->records += p->n;

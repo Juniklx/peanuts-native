@@ -71,7 +71,7 @@ static struct {
 } buffers96;
 static int reach97;
 static int diag98;
-static int mode102, mode103;
+static int mode102, mode103, fuse105;
 static struct { unsigned long long runs, images, reused, misses, normal; } stats103;
 static vka_stats102 stats102;
 static unsigned mask98;
@@ -219,6 +219,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_ubo_direct74 = VKA_ENV("DM_VK_UBO_DIRECT_V74", 0) != 0;
     shortcut96 = VKA_ENV("DM_VK_UB_SHADOW_V96", 0) == 1;
     reach97 = shortcut96 ? VKA_ENV("DM_VK_CB_REACH_V97", 0) : 0;
+    fuse105 = VKA_ENV("DM_VK_FUSE_INDEX_V105", 0) == 1 && g_image_walk75;
     mode103 = VKA_ENV("DM_VK_IMAGE_RUN_V103", 0) == 1;
     mode102 = VKA_ENV("DM_VK_BIND_PLAN_V102", 0);
     if (mode102 != 1 && mode102 != 2) mode102 = 0;
@@ -1308,6 +1309,10 @@ static void report98(unsigned long long frame, double nf) {
          frame, mode102, stats102.disabled, (unsigned long long)stats102.used[0], (unsigned long long)stats102.used[1],
          (unsigned long long)stats102.records, (unsigned long long)stats102.fallback,
          (unsigned long long)stats102.checked, (unsigned long long)stats102.mismatch);
+    VLOG("FG-V105 index: frame=%llu enabled=%d fused=%llu records=%llu checked=%llu mismatch=%llu disabled=%d",
+         frame, fuse105 && mode102 && g_simple_v23, (unsigned long long)stats102.fused,
+         (unsigned long long)stats102.skipped_records, (unsigned long long)stats102.fused_checked,
+         (unsigned long long)stats102.index_mismatch, stats102.disabled);
     stats102 = (vka_stats102){.seq=stats102.seq, .disabled=stats102.disabled};
     double us = tick_us();
 #define N100(k) ((unsigned long long)cb100.k)
@@ -2542,27 +2547,9 @@ static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE], has_rw_img; char why[VKA_NS
 // FG-V75: keep positions only, never texture handles or pass-dependent answers.
 // A new walk replaces the previous index before any consumer sees it.
 // Large tables, compute and failed walks keep the original linear scans.
-enum { IMAGE_WALK_LIMIT = 64 };
-typedef struct {
-    int indexed, count, writes, rw_image;
-    uint8_t slot[IMAGE_WALK_LIMIT];
-} image_walk75;
 static image_walk75 g_images75[VKA_NSTAGE];
 static uint64_t g_indexed75, g_slots75, g_images_seen75, g_linear75;
 
-static void image_index75(image_walk75 *x, const vka_res *r, int n, int enabled) {
-    x->indexed = enabled && n > 0 && n <= IMAGE_WALK_LIMIT;
-    x->count = n;
-    if (!x->indexed) return;
-    x->count = x->writes = x->rw_image = 0;
-    for (int i = 0; i < n; ++i) {
-        int rw = r[i].flags & (DMSH_VK_BF_RW | DMSH_VK_BF_ATOMIC);
-        if (rw || r[i].what == VKA_R_GMEM_LOG) x->writes = 1;
-        if (r[i].what == VKA_R_IMG && rw && r[i].tid > 0) x->rw_image = 1;
-        if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG || r[i].what == VKA_R_TBUF) && r[i].tid)
-            x->slot[x->count++] = (uint8_t)i;
-    }
-}
 static inline int image_slot75(const image_walk75 *x, int pos) {
     return x->indexed ? x->slot[pos] : pos;
 }
@@ -2577,15 +2564,16 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0;
         if (!s) { g_images75[st].indexed = g_images75[st].count = 0; continue; }
+        image_walk75 *x = &g_images75[st];
         if (mode102 && g_simple_v23 && st < 2 && !s->memu && !vka_shader_is_variant(s))
             g_wk.n[st] = vka_try102(s->plan102, &d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align,
-                                     g_wk.r[st], VKA_DESC_MAX, &g_wk.pool[st], mode102, &stats102);
+                                     g_wk.r[st], VKA_DESC_MAX, &g_wk.pool[st], mode102, &stats102, fuse105 ? x : NULL);
+        int fused = fuse105 && g_wk.n[st] > 0;
         if (g_wk.n[st]) g_simple_count_v23 += (unsigned)g_wk.n[st];
         else g_wk.n[st] = vka_walk_v23(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_DESC_MAX /* PEANUTS */, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st],
                                    g_simple_v23 ? &g_simple_count_v23 : NULL);
         if (g_wk.n[st] > 0) g_walk_count_v23 += (unsigned)g_wk.n[st];
-        image_walk75 *x = &g_images75[st];
-        image_index75(x, g_wk.r[st], g_wk.n[st], g_image_walk75 && st != 5);
+        if (!fused) image_index75(x, g_wk.r[st], g_wk.n[st], g_image_walk75 && st != 5);
         if (x->indexed) {
             ++g_indexed75;
             g_slots75 += (unsigned)g_wk.n[st];

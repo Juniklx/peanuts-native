@@ -23,8 +23,9 @@ code += bind[bind.index("enum {\n    VKA_R_NULL"):bind.index("} vka_res;")+len("
 code += """
 static struct { int n[8],pool[8]; vka_res r[8][4096]; } g_wk;
 """
-code += draw[draw.index("enum { IMAGE_WALK_LIMIT"):draw.index("static uint64_t g_indexed75")]
-code += draw[draw.index("static void image_index75"):draw.index("static void walk_all(")]
+code += bind[bind.index("enum { IMAGE_WALK_LIMIT"):bind.index("// Prepared before publishing")]
+code += "static image_walk75 g_images75[VKA_NSTAGE];\n"
+code += draw[draw.index("static inline int image_slot75"):draw.index("static void walk_all(")]
 code += draw[draw.index("static int draw_writes("):draw.index("// depth feedback loops kept in the pass")]
 code += r"""
 int main(void) {

@@ -20,6 +20,7 @@ int main(void) {
             b->reg = regs[next102()%13]; b->sreg = regs[next102()%13];
             b->skind = next102()%4 ? 11+next102()%3 : 0;
             b->flags = next102()%8 ? 0 : DMSH_VK_BF_NOSLOT;
+            if (i%5 == 0) b->flags |= (t%2 ? DMSH_VK_BF_RW : DMSH_VK_BF_ATOMIC);
             b->dim = next102()%8; b->desc = next102()%2 ? 7 : 1;
             if (i && next102()%8 == 0) b->set = DMSH_VK_SET_POOL;
         }
@@ -38,15 +39,22 @@ int main(void) {
             unsigned align=j%4 ? 256 : 0;
             vka_res fast[32],ref[32];
             int pool=0, expected=0; uint64_t direct=0; char why[128];
-            int n=vka_try102(p,&s,st,&e,bs,align,16,fast,32,&pool,j%2+1,&stats);
+            image_walk75 actual, expected_index;
+            memset(&actual,0xff,sizeof actual);
+            int n=vka_try102(p,&s,st,&e,bs,align,16,fast,32,&pool,j%2+1,&stats,&actual);
             int m=vka_walk_v23(&s,st,&e,bs,align,16,NULL,NULL,ref,32,&expected,why,sizeof why,&direct);
             if (m<0) { assert(n==0 && !pool); continue; }
             assert(n==m && n>0 && pool==expected);
             for(int k=0;k<n;k++) assert(equal102(fast+k,ref+k));
+            image_index75(&expected_index,ref,m,1);
+            assert(actual.indexed && actual.count==expected_index.count);
+            assert(actual.writes==expected_index.writes && actual.rw_image==expected_index.rw_image);
+            assert(!memcmp(actual.slot,expected_index.slot,(size_t)actual.count));
             ++accepted;
         }
         free(p);
     }
+    assert(stats.fused==accepted && stats.fused_checked==stats.checked && !stats.index_mismatch);
     assert(accepted>70000 && stats.checked>40000 && stats.fallback && !stats.disabled);
     dmsh_vk_entry e={.stage=DMSH_VK_STAGE_VS,.bind_count=1};
     dmsh_vk_bind b={.kind=DMSH_VK_KIND_TEX,.skind=DMSH_VK_KIND_SAMP_UBO};
@@ -60,14 +68,22 @@ int main(void) {
     vka_plan102 *p=vka_prepare102(&e,&b);assert(p);
     dmsh_vk_bind copy=b;
     int pool=0;vka_res out;
-    assert(!vka_try102(p,&s,0,&e,&copy,0,16,&out,1,&pool,1,&stats));
-    assert(!vka_try102(p,&s,0,&e,&b,0,16,&out,0,&pool,1,&stats));
-    assert(!vka_try102(p,&s,1,&e,&b,0,16,&out,1,&pool,1,&stats));
+    assert(!vka_try102(p,&s,0,&e,&copy,0,16,&out,1,&pool,1,&stats,NULL));
+    assert(!vka_try102(p,&s,0,&e,&b,0,16,&out,0,&pool,1,&stats,NULL));
+    assert(!vka_try102(p,&s,1,&e,&b,0,16,&out,1,&pool,1,&stats,NULL));
+    image_walk75 damaged;
+    vka_stats102 isolated={0};
+    p->writes=1;
+    assert(!vka_try102(p,&s,0,&e,&b,0,16,&out,1,&pool,2,&isolated,&damaged));
+    assert(isolated.disabled && isolated.index_mismatch==1 && !isolated.fused);
+    p->writes=0;
+    assert(!vka_try102(p,&s,0,&e,&b,0,16,&out,1,&pool,2,&isolated,&damaged));
+    assert(vka_try102(p,&s,0,&e,&b,0,16,&out,1,&pool,2,&stats,NULL)==1);
     p->ops[0].binding++;
-    assert(!vka_try102(p,&s,0,&e,&b,0,16,&out,1,&pool,2,&stats));
+    assert(!vka_try102(p,&s,0,&e,&b,0,16,&out,1,&pool,2,&stats,NULL));
     assert(stats.disabled && stats.mismatch==1);
     p->ops[0].binding--;
-    assert(!vka_try102(p,&s,0,&e,&b,0,16,&out,1,&pool,1,&stats));
+    assert(!vka_try102(p,&s,0,&e,&b,0,16,&out,1,&pool,1,&stats,NULL));
     free(p);
-    printf("V102: %u accepted out of 100000, field comparisons, fallback and shutdown passed\n",accepted);
+    printf("V102/V105: %u accepted out of 100000, field comparisons, fallback and shutdown passed\n",accepted);
 }
